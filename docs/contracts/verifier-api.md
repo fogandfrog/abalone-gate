@@ -4,14 +4,19 @@ Use the static Linux x86_64 musl executable with PHP 8.4 or Python 3.13. It has 
 
 ## Install a pinned build
 
-For production, fetch a signed release in a trusted build step. Pin cosign.pub independently. Keep tokens out of Docker layers.
+For production, fetch a signed release in a trusted build step. Check the [release identity](../releases.md) independently. Keep tokens out of Docker layers.
 
 ```sh
 set -eu
 tag=${ABALONE_TAG:?Set ABALONE_TAG to the signed release tag you have reviewed}
 name=abalone-verifier-$tag-x86_64-linux
 gh release download "$tag" -R fogandfrog/abalone-gate -p "$name" -p SHA256SUMS -p SHA256SUMS.sigstore.json
-cosign verify-blob --key cosign.pub --insecure-ignore-tlog --bundle SHA256SUMS.sigstore.json SHA256SUMS
+if [ "$tag" = v0.1.0-beta.15 ]; then
+  cosign verify-blob --key cosign.pub --insecure-ignore-tlog --bundle SHA256SUMS.sigstore.json SHA256SUMS
+else
+  cosign verify-blob --certificate-identity https://github.com/fogandfrog/abalone-gate/.github/workflows/release.yml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle SHA256SUMS.sigstore.json SHA256SUMS
+fi
 awk -v n="$name" '$2==n {print}' SHA256SUMS | sha256sum -c -
 install -m755 "$name" abalone-verifier
 ```

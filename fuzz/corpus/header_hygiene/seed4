@@ -1,0 +1,3 @@
+0trailer: x-a, abalone-assertion, x_b
+x_forwarded_user: a
+set-cookie: a=b

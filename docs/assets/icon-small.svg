@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">Abalone Gate</title>
+  <rect width="512" height="512" rx="114" fill="#E8F6F2"/>
+  <path fill="none" stroke="#1B5E6B" stroke-width="60" d="M162 256V158a94 94 0 0 1 188 0v98"/>
+  <g transform="translate(254 326) rotate(66) scale(.98) translate(-256 -256)">
+    <path fill="#35AC9B" d="M98 232A158 164 0 0 1 414 232A158 208 0 0 1 98 232Z"/>
+    <path fill="#A9E3D5" d="M172 266A110 114 0 0 1 392 266A110 156 0 0 1 172 266Z"/>
+    <g fill="#E8F6F2"><circle cx="152" cy="318" r="21"/><circle cx="136" cy="228" r="28"/></g>
+  </g>
+  <path fill="#1B5E6B" d="M256 276a48 48 0 0 1 28 87l12 69h-80l12-69a48 48 0 0 1 28-87Z"/>
+</svg>

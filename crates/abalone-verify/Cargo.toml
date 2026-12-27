@@ -1,0 +1,21 @@
+[package]
+name = "abalone-verify"
+description = "Verifier for Abalone identity JWTs, for use by upstream applications"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.94"
+license = "Apache-2.0"
+publish.workspace = true
+repository.workspace = true
+
+# Standalone on purpose: applications on Rust 1.94 depend on this crate, so it must not
+# depend on the workspace's other crates (MSRV 1.97).
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,55 @@
+# Replace the example image with the same consumer image in both containers.
+# It includes the verifier and curl. The ConfigMap supplies verifier.toml.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verifier-example
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  volumes:
+    - name: runtime
+      emptyDir: {medium: Memory, sizeLimit: 8Mi}
+    - name: cache
+      emptyDir: {medium: Memory, sizeLimit: 8Mi}
+    - name: temporary
+      emptyDir: {sizeLimit: 64Mi}
+    - name: config
+      configMap: {name: verifier}
+  initContainers:
+    - name: verifier
+      restartPolicy: Always
+      image: example.invalid/consumer:beta5
+      securityContext: &restricted
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      command: [/usr/local/bin/abalone-verifier, serve, --config, /etc/abalone/verifier.toml, --socket, /run/abalone/verifier.sock]
+      volumeMounts:
+        - {name: runtime, mountPath: /run/abalone}
+        - {name: config, mountPath: /etc/abalone, readOnly: true}
+      startupProbe: &ready
+        timeoutSeconds: 7
+        exec:
+          command: [curl, -fsS, --unix-socket, /run/abalone/verifier.sock, http://localhost/readyz]
+      readinessProbe: *ready
+      livenessProbe:
+        timeoutSeconds: 7
+        exec:
+          command: [curl, -fsS, --unix-socket, /run/abalone/verifier.sock, http://localhost/healthz]
+  containers:
+    - name: app
+      image: example.invalid/consumer:beta5
+      securityContext: *restricted
+      volumeMounts:
+        - {name: runtime, mountPath: /run/abalone, readOnly: true}
+        - {name: temporary, mountPath: /tmp}
+        # For CLI-only deployment remove the sidecar and runtime mount.
+        - {name: cache, mountPath: /var/cache/abalone}
+        - {name: config, mountPath: /etc/abalone, readOnly: true}
+      env:
+        - {name: ABALONE_CACHE_DIR, value: /var/cache/abalone/private}

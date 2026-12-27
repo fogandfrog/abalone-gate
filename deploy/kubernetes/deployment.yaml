@@ -1,0 +1,156 @@
+# docs/deployment.md §2 explains the pod settings, §3 the secret volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: abalone
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+spec:
+  replicas: 2 # keep equal to session_store.replicas_hint
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: abalone
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A new pod must be ready before an old one stops: a configuration that
+      # fails validation never takes the running replicas down.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: abalone
+    spec:
+      serviceAccountName: abalone
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Above the preStop sleep (5 s) plus limits.shutdown_grace (25 s) plus the
+      # 5 s shutdown cleanup budget, with margin.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The kubelet gives the secret files this group and adds group read
+        # (0400 becomes 0440), so the non-root process can read them.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: abalone
+      containers:
+        - name: abalone
+          # Pin the signed release digest (docs/releasing.md, "Verifying a release").
+          image: ghcr.io/fogandfrog/abalone-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          args: ["serve"]
+          env:
+            - name: ABALONE_CONFIG
+              value: /etc/abalone/abalone.toml
+            # OTLP export is off unless this is set (configuration.md §2.13).
+            # HTTPS: audit events and logs must not cross the cluster network in
+            # clear. Abalone checks the collector's certificate against the
+            # Mozilla roots built into the binary (no internal CA), so the name
+            # needs a publicly trusted certificate and must resolve, from this
+            # pod, to the collector's Service (docs/deployment.md §8).
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: https://otel.example.com:4318
+          ports:
+            - name: public
+              containerPort: 8080
+              protocol: TCP
+            - name: internal
+              containerPort: 9090
+              protocol: TCP
+            - name: internal-tls
+              containerPort: 9443
+              protocol: TCP
+          # endpoints.md §6: /healthz never touches the store; /readyz answers 503
+          # until configuration and keys are loaded and from SIGTERM on.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: internal
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: internal
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          lifecycle:
+            # Lets endpoint removal reach the edge before SIGTERM stops the
+            # listener. The sleep action needs Kubernetes 1.30 or later; the
+            # image has no shell for an exec hook.
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/abalone
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets/abalone
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: abalone-config
+            defaultMode: 0444
+        # Secret files live here. Public branding files use the config volume.
+        - name: secrets
+          projected:
+            defaultMode: 0400
+            sources:
+              # session-key, sid-key, log-hash-key, redis-password, redis-ca.pem,
+              # logto-client-secret (docs/deployment.md §3.2).
+              - secret:
+                  name: abalone-secrets
+              # One entry per [[keys]] file; rotation changes only this Secret.
+              - secret:
+                  name: abalone-signing-keys
+                  items:
+                    - key: ed25519-2026-12.der
+                      path: keys/ed25519-2026-12.der
+              # Abalone's server certificate, issued by cert-manager from
+              # Abalone's own namespaced CA (docs/deployment.md §5.1).
+              - secret:
+                  name: abalone-internal-tls
+                  items:
+                    - key: tls.crt
+                      path: internal-tls.pem
+                    - key: tls.key
+                      path: internal-tls-key.pem
+              # Each application's own lookup client CA certificate (public),
+              # never the CA of the server certificate above (§5.1).
+              - configMap:
+                  name: abalone-client-cas
+                  items:
+                    - key: wiki.pem
+                      path: wiki-client-ca.pem
+                    - key: wiki-upstream.pem
+                      path: wiki-upstream-ca.pem

@@ -1,0 +1,139 @@
+# The configuration file (docs/contracts/configuration.md). It holds no secret:
+# every secret is a *_file path under /run/secrets/abalone, mounted from the
+# Secrets listed in docs/deployment.md §3. Abalone reads this file and the secret
+# files only at startup: after a change, run
+#   kubectl -n abalone rollout restart deployment/abalone
+# Replace every example.com name, the pod CIDR and the upstream with your own.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: abalone-config
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+data:
+  abalone.toml: |
+    version = 1
+
+    # Optional branding. Choose one stylesheet source. For local assets add
+    # brand.css under ConfigMap data and logo.png under binaryData (base64).
+    # The Deployment already mounts this ConfigMap at /etc/abalone.
+    # [pages]
+    # product_name = "Example"
+    # logo_file = "/etc/abalone/logo.png"
+    # stylesheet_url = "https://assets.example.com/brand.css"
+    # stylesheet_file = "/etc/abalone/brand.css"
+
+    [listeners]
+    public = "0.0.0.0:8080"
+    internal = "0.0.0.0:9090"
+    internal_tls = "0.0.0.0:9443"
+    internal_tls_cert_file = "/run/secrets/abalone/internal-tls.pem"
+    internal_tls_key_file = "/run/secrets/abalone/internal-tls-key.pem"
+
+    [trusted_proxies]
+    # The cloudflared pods' addresses: the cluster's pod CIDR unless cloudflared
+    # runs from a narrower range. The NetworkPolicy lets only cloudflared reach
+    # the public listener. Behind a Google Cloud load balancer, see
+    # docs/deployment.md §6.4 instead. For Traefik on a shared pod subnet,
+    # replace the two settings below with the following and restrict ingress
+    # to Traefik as shown in docs/deployment.md §6.7.
+    # peer_cidrs = ["10.42.0.0/16"]
+    # client_ip_header = "x-forwarded-for"
+    cidrs = ["10.42.0.0/16"]
+    client_ip_header = "cf-connecting-ip"
+
+    [auth]
+    origin = "https://auth.example.com"
+
+    [session_store]
+    backend = "redis"
+    replicas_hint = 2 # keep equal to the Deployment's replicas
+    redis_url = "rediss://redis.abalone.svc:6380/0"
+    redis_username = "abalone"
+    redis_password_file = "/run/secrets/abalone/redis-password"
+    redis_ca_file = "/run/secrets/abalone/redis-ca.pem"
+    redis_replicas_ack = 1 # the Redis primary has at least one replica
+
+    [secrets]
+    session_encryption_key_file = "/run/secrets/abalone/session-key"
+    sid_key_file = "/run/secrets/abalone/sid-key"
+    log_hash_key_file = "/run/secrets/abalone/log-hash-key"
+
+    [[providers]]
+    id = "logto"
+    issuer = "https://logto.example.com/oidc"
+    endpoint_hosts = ["logto.example.com"]
+    id_token_algorithms = ["ES384"]
+    client_id = "abalone-prod"
+    client_secret_file = "/run/secrets/abalone/logto-client-secret"
+    groups_claim = "id_token:roles"
+    backchannel_logout = true
+
+    [[keys]]
+    alg = "EdDSA"
+    state = "active"
+    private_key_file = "/run/secrets/abalone/keys/ed25519-2026-12.der"
+
+    [[applications]]
+    id = "wiki"
+    audience = "https://wiki.example.com"
+    # Public landing pages after logout. See docs/logout.md.
+    # logout_redirect_uri = "https://wiki.example.com/goodbye"
+    # logout_redirect_uris = ["https://portal.example.com/signed-out"]
+    algorithm = "EdDSA"
+    roles = { "wiki-editors" = "editor", "staff" = "reader" }
+
+    [[applications.claims]]
+    name = "email"
+    from = "id_token:email"
+    type = "string"
+    max_length = 254
+
+    [[applications.claims]]
+    name = "roles"
+    from = "roles"
+    type = "string_array"
+    max_items = 8
+    max_item_length = 32
+
+    # The wiki calls the lookup API on internal_tls with a client certificate
+    # from its own CA, which no other namespace can use (docs/deployment.md §5.1).
+    [applications.lookup]
+    enabled = true
+    require_mtls = true
+    client_ca_file = "/run/secrets/abalone/wiki-client-ca.pem"
+    client_cert_subjects = ["spiffe://cluster.local/ns/wiki/sa/wiki"]
+
+    [[upstreams]]
+    id = "wiki"
+    url = "https://wiki.wiki.svc:3443"
+    tls_ca_file = "/run/secrets/abalone/wiki-upstream-ca.pem"
+    max_request_header_bytes = "48KiB" # what the wiki accepts; configuration.md §4 rule 27
+
+    [[routes]]
+    id = "wiki-assets"
+    host = "wiki.example.com"
+    path = "/static"
+    mode = "public"
+    upstream = "wiki"
+
+    [[routes]]
+    id = "wiki"
+    host = "wiki.example.com"
+    path = "/"
+    mode = "browser"
+    upstream = "wiki"
+    application = "wiki"
+    policy = { allow_groups = ["staff"] }
+
+    [limits]
+    # Above the edge's keep-alive to Abalone: cloudflared keeps idle origin
+    # connections 90 s by default. Behind a Google Cloud load balancer: "620s".
+    idle_timeout = "120s"
+    # Shorter than the pod's terminationGracePeriodSeconds (40) minus the
+    # preStop sleep (5) and the 5 s shutdown cleanup budget.
+    shutdown_grace = "25s"
+
+    [telemetry]
+    deployment = "prod"

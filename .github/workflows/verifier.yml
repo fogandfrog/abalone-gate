@@ -1,0 +1,71 @@
+name: Verifier checks
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verifier-clients:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    # Images pinned by digest (security-requirements.md: container images by digest); the
+    # checkout inside them handles a token. Dependabot does not see job containers: bump
+    # both digests by hand with the tag.
+    strategy:
+      matrix:
+        include:
+          - language: python
+            image: python:3.13-bookworm@sha256:13fd93ea124518ab0c504b2eabd13e11d22706a958c82c0091b0399f22c2f82f
+          - language: php
+            image: php:8.4-cli-bookworm@sha256:eec8e51a94704052a2f2bee0eac0338b2b7c232428c0a6cc5f7d3374165de4bf
+    container:
+      image: ${{ matrix.image }}
+      options: --cpus 2 --memory 1g --pids-limit 128
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verifier-clients
+          path: clients
+      - name: Exercise gateway signatures and local clients
+        run: |
+          chmod +x clients/*
+          export BIN="$PWD/clients/abalone-verifier" FIXTURE="$PWD/clients/verifier_fixture"
+          sh docs/verifier/check.sh ${{ matrix.language }}
+
+  verifier-memory:
+    name: Verifier memory and timing
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verifier-clients
+          path: clients
+      - name: Measure isolated verifier processes
+        run: |
+          chmod +x clients/abalone-verifier clients/verifier_fixture
+          sha256sum clients/abalone-verifier
+          python3 --version
+          # Only systemd creates the unit. All checkout code runs as the runner.
+          sudo systemd-run --quiet --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
+            --working-directory="$PWD" -p Delegate=memory -p DelegateSubgroup=driver \
+            -p MemoryMax=1G -p CPUQuota=200% -p TasksMax=128 -p RuntimeMaxSec=300 \
+            -p NoNewPrivileges=yes -p PrivateTmp=yes \
+            --setenv=MEASURE_MEMORY=1 --setenv=BIN="$PWD/clients/abalone-verifier" \
+            --setenv=FIXTURE="$PWD/clients/verifier_fixture" /bin/sh docs/verifier/check.sh python

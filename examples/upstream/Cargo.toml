@@ -1,0 +1,28 @@
+[package]
+name = "abalone-example-upstream"
+description = "Example upstream application: verifies the Abalone assertion and calls the lookup API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+abalone-verify.workspace = true
+bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+rustls.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+abalone-core.workspace = true
+abalone-jwt.workspace = true
+aws-lc-rs.workspace = true
+
+[lints]
+workspace = true

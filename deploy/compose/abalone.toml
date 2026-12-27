@@ -1,0 +1,54 @@
+# Abalone's configuration for compose.yaml (docs/contracts/configuration.md). It
+# holds no secret. Abalone reads it only at startup: after a change, run
+#   docker compose restart abalone
+version = 1
+
+[listeners]
+# One address per network, not 0.0.0.0: the application shares a network with
+# Abalone and must reach neither listener.
+public = "172.30.10.2:8080"   # network "edge", for cloudflared
+internal = "172.30.30.2:9090" # network "health", for the health check
+
+[trusted_proxies]
+# cloudflared's fixed address. Cloudflare sets CF-Connecting-IP to the visitor's
+# address, and cloudflared sends X-Forwarded-Proto.
+peer_cidrs = ["172.30.10.3/32"]
+client_ip_header = "cf-connecting-ip"
+
+[auth]
+# Required, but serves no login here: no route has mode = "browser".
+origin = "https://auth.example.com"
+
+[session_store]
+backend = "memory"
+replicas_hint = 1
+
+[secrets]
+session_encryption_key_file = "/run/secrets/session-key"
+sid_key_file = "/run/secrets/sid-key"
+log_hash_key_file = "/run/secrets/log-hash-key"
+
+[limits]
+# With Abalone's own 1 KiB this fits the 16 KiB that Node and others accept
+# (configuration.md §4 rule 27).
+max_header_bytes = "15KiB"
+# Above cloudflared's 90 s keep-alive to Abalone.
+idle_timeout = "120s"
+
+[[upstreams]]
+id = "app"
+# The container's name on the private network "app", never localhost.
+url = "http://app:3000"
+# Not encrypted. Only for an application on this machine: Abalone checks that the
+# address is private, but cannot check that the traffic stays on the machine.
+allow_plaintext = true
+
+[[routes]]
+id = "app"
+host = "app.example.com"
+path = "/"
+# The application has its own login. Use "public" for a site without one. A
+# "browser" route is refused here: it needs an https:// upstream.
+mode = "upstream-auth"
+upstream = "app"
+# allow_upgrade = true # if the application uses WebSockets

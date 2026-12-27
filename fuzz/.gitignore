@@ -1,0 +1,6 @@
+target/
+artifacts/
+corpus/*/*
+!corpus/config_parse/example.toml
+!corpus/*/seed*
+coverage/

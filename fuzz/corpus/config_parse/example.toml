@@ -1,0 +1,216 @@
+version = 1
+
+[listeners]
+public = "0.0.0.0:8080"
+internal = "0.0.0.0:9090"
+internal_tls = "0.0.0.0:9443"
+internal_tls_cert_file = "/run/secrets/abalone/internal-tls.pem"
+internal_tls_key_file = "/run/secrets/abalone/internal-tls-key.pem"
+
+[trusted_proxies]
+# cloudflared pods in the cluster
+cidrs = ["10.42.0.0/16"]
+client_ip_header = "cf-connecting-ip"
+
+[auth]
+origin = "https://auth.example.com"
+session_idle_timeout = "2h"
+session_absolute_timeout = "24h"
+
+[session_store]
+backend = "redis"
+replicas_hint = 2
+redis_url = "rediss://redis.abalone.svc:6380/0"
+redis_username = "abalone"
+redis_password_file = "/run/secrets/abalone/redis-password"
+redis_ca_file = "/run/secrets/abalone/redis-ca.pem"
+
+[secrets]
+session_encryption_key_file = "/run/secrets/abalone/session-key"
+sid_key_file = "/run/secrets/abalone/sid-key"
+log_hash_key_file = "/run/secrets/abalone/log-hash-key"
+
+[[providers]]
+id = "logto"
+issuer = "https://logto.example.com/oidc"
+endpoint_hosts = ["logto.example.com"]
+id_token_algorithms = ["ES384"]
+client_id = "abalone-prod"
+client_secret_file = "/run/secrets/abalone/logto-client-secret"
+groups_claim = "id_token:roles"
+fetch_userinfo = true
+backchannel_logout = true
+
+[[keys]]
+alg = "EdDSA"
+state = "active"
+private_key_file = "/run/secrets/abalone/keys/ed25519-2026-12.der"
+
+[[keys]]
+alg = "ML-DSA-65"
+state = "active"
+private_key_file = "/run/secrets/abalone/keys/mldsa65-2026-12.der"
+
+# --- Wiki: Ed25519, small token, every employee ---
+
+[[applications]]
+id = "wiki"
+audience = "https://wiki.example.com"
+algorithm = "EdDSA"
+roles = { "wiki-editors" = "editor", "staff" = "reader" }
+
+[[applications.claims]]
+name = "email"
+from = "id_token:email"
+type = "string"
+max_length = 254
+
+[[applications.claims]]
+name = "roles"
+from = "roles"
+type = "string_array"
+max_items = 8
+max_item_length = 32
+
+[[upstreams]]
+id = "wiki"
+url = "http://wiki.wiki.svc:3000"
+max_request_header_bytes = "48KiB" # node --max-http-header-size=49152; rule 27
+
+[[routes]]
+id = "wiki-assets"
+host = "wiki.example.com"
+path = "/static"
+mode = "public"
+upstream = "wiki"
+
+[[routes]]
+id = "wiki"
+host = "wiki.example.com"
+path = "/"
+mode = "browser"
+upstream = "wiki"
+application = "wiki"
+allow_upgrade = true
+policy = { allow_groups = ["staff"] }
+
+# --- MCP Portal: ML-DSA-65, mTLS to the upstream ---
+
+[[applications]]
+id = "mcpportal"
+audience = "https://mcp.example.com"
+algorithm = "ML-DSA-65"
+
+[[applications.claims]]
+name = "email"
+from = "id_token:email"
+type = "string"
+max_length = 254
+
+[[applications.claims]]
+name = "name"
+from = "userinfo:name"
+type = "string"
+max_length = 128
+
+[applications.lookup]
+enabled = true
+picture = false
+require_mtls = true
+client_ca_file = "/run/secrets/abalone/internal-ca.pem"
+client_cert_subjects = ["spiffe://example.com/ns/mcpportal/sa/mcpportal"]
+
+[[upstreams]]
+id = "mcpportal"
+url = "https://mcpportal.mcpportal.svc:8443"
+path_semantics = "strict" # axum: case-sensitive, trailing slash significant
+tls_ca_file = "/run/secrets/abalone/internal-ca.pem"
+tls_client_cert_file = "/run/secrets/abalone/abalone-client.pem"
+tls_client_key_file = "/run/secrets/abalone/abalone-client-key.pem"
+http2 = true
+max_request_header_bytes = "64KiB" # rule 27: 32 KiB + 7,680 B + 1 KiB must fit
+
+# Human-facing pages: Abalone session required.
+[[routes]]
+id = "mcpportal-console"
+host = "mcp.example.com"
+path = "/console"
+mode = "browser"
+upstream = "mcpportal"
+application = "mcpportal"
+policy = { allow_any_authenticated = true }
+
+[[routes]]
+id = "mcpportal-admin"
+host = "mcp.example.com"
+path = "/admin"
+mode = "browser"
+upstream = "mcpportal"
+application = "mcpportal"
+policy = { allow_groups = ["mcpportal-admins"], max_auth_age = "1h" }
+
+# OAuth consent page for MCP clients: the human approving must be logged in.
+[[routes]]
+id = "mcpportal-oauth-authorize"
+host = "mcp.example.com"
+path = "/oauth/authorize"
+mode = "browser"
+upstream = "mcpportal"
+application = "mcpportal"
+policy = { allow_any_authenticated = true }
+
+# Machine endpoints: MCP Portal authenticates its own bearer tokens.
+[[routes]]
+id = "mcpportal-mcp"
+host = "mcp.example.com"
+path = "/mcp"
+mode = "upstream-auth"
+upstream = "mcpportal"
+request_timeout = "3600s"
+
+[[routes]]
+id = "mcpportal-oauth-token"
+host = "mcp.example.com"
+path = "=/oauth/token"
+mode = "upstream-auth"
+upstream = "mcpportal"
+
+[[routes]]
+id = "mcpportal-oauth-register"
+host = "mcp.example.com"
+path = "=/oauth/register"
+mode = "upstream-auth"
+upstream = "mcpportal"
+
+[[routes]]
+id = "mcpportal-oauth-revoke"
+host = "mcp.example.com"
+path = "=/oauth/revoke"
+mode = "upstream-auth"
+upstream = "mcpportal"
+
+[[routes]]
+id = "mcpportal-discovery"
+host = "mcp.example.com"
+path = "/.well-known"
+mode = "upstream-auth"
+upstream = "mcpportal"
+
+# `/` redirects to /console inside MCP Portal; keep it behind login.
+[[routes]]
+id = "mcpportal-root"
+host = "mcp.example.com"
+path = "=/"
+mode = "browser"
+upstream = "mcpportal"
+application = "mcpportal"
+policy = { allow_any_authenticated = true }
+
+[limits]
+max_header_bytes = "32KiB"
+
+[telemetry]
+deployment = "prod"
+
+[pages]
+default_language = "fr"

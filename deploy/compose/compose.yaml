@@ -1,0 +1,132 @@
+# One machine, one application: cloudflared, Abalone and the application, each in
+# its own container (docs/deployment.md §10 explains every choice). No port is
+# published: the only way in is the Cloudflare tunnel.
+#
+#   Internet <- cloudflared -- edge --> abalone -- app --> app
+#
+# Prepare ./secrets as docs/deployment.md §10.2 describes, replace the image
+# digest of Abalone, the application and the names in abalone.toml, then run
+#   docker compose up -d
+name: abalone
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+
+services:
+  cloudflared:
+    <<: *hardened
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    # The tunnel's public hostname points at http://abalone:8080, set in the
+    # Cloudflare dashboard. Leave its "HTTP Host Header" setting empty.
+    command: ["tunnel", "run"]
+    user: "65532:65532"
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/tunnel-token
+      TUNNEL_METRICS: 127.0.0.1:20241
+    secrets: [tunnel-token]
+    mem_limit: 256m
+    networks:
+      egress: {}
+      edge:
+        ipv4_address: 172.30.10.3 # trusted_proxies.peer_cidrs in abalone.toml
+    depends_on:
+      abalone-health:
+        condition: service_healthy
+    healthcheck:
+      # Healthy while the tunnel has a connection to Cloudflare.
+      test: ["CMD", "cloudflared", "tunnel", "ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  abalone:
+    <<: *hardened
+    # Pin the signed release digest (docs/deployment.md §2, "Image").
+    # allow_plaintext needs v0.1.0-beta.15 or later.
+    image: ghcr.io/fogandfrog/abalone-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    command: ["serve"]
+    user: "65532:65532"
+    environment:
+      ABALONE_CONFIG: /etc/abalone/abalone.toml
+    volumes:
+      - ./abalone.toml:/etc/abalone/abalone.toml:ro
+    secrets: [session-key, sid-key, log-hash-key]
+    mem_limit: 512m
+    # Above limits.shutdown_grace (25 s) plus the 5 s shutdown cleanup budget.
+    stop_grace_period: 40s
+    networks:
+      # Fixed addresses, because abalone.toml binds each listener to one network.
+      edge:
+        ipv4_address: 172.30.10.2 # listeners.public
+      health:
+        ipv4_address: 172.30.30.2 # listeners.internal
+      app: {}
+
+  # Abalone's image has no shell, no HTTP client and no health command, so this
+  # container asks its internal listener instead. It only runs the check below;
+  # "docker compose ps" shows the result. Nothing restarts on it.
+  abalone-health:
+    <<: *hardened
+    image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    command: ["tail", "-f", "/dev/null"]
+    init: true
+    user: "65534:65534"
+    mem_limit: 32m
+    networks: [health]
+    depends_on: [abalone]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://172.30.30.2:9090/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # A stand-in that echoes requests. Replace it with your application, keep it on
+  # the "app" network only, and put its port in abalone.toml. If the application
+  # needs the internet or a database, give it another network for that; never
+  # "edge" or "health".
+  app:
+    <<: *hardened
+    image: traefik/whoami:v1.11.0@sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab
+    command: ["--port", "3000"]
+    user: "65532:65532"
+    mem_limit: 256m
+    networks: [app]
+
+networks:
+  # cloudflared's way out to Cloudflare. Nothing else is on it.
+  egress: {}
+  # "internal" networks have no route out of the machine.
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/29
+  health:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.30.0/29
+  # Plain HTTP between Abalone and the application stays here. The subnet must be
+  # private (10/8, 172.16/12, 192.168/16): Abalone refuses any other address.
+  app:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.20.0/29
+
+# Files on the host, mode 0400, owned by UID 65532 (docs/deployment.md §10.2).
+secrets:
+  tunnel-token:
+    file: ./secrets/tunnel-token
+  session-key:
+    file: ./secrets/session-key
+  sid-key:
+    file: ./secrets/sid-key
+  log-hash-key:
+    file: ./secrets/log-hash-key

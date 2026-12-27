@@ -1,0 +1,82 @@
+# cargo-deny policy for Abalone Gate. Run: `cargo deny check`.
+# Rationale and the chosen crates are in docs/dependencies.md.
+
+[graph]
+# Only the platform we ship. Avoids pulling Windows/macOS-only crates into the check.
+targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+# Clippy and the tests build with --all-features; the policy must see the same graph,
+# so a feature-gated dependency cannot escape it.
+all-features = true
+
+# Security advisories from the RustSec database.
+# Vulnerabilities are always denied; unmaintained and unsound crates are denied too,
+# anywhere in the graph. Yanked versions are refused.
+# An exception goes in `ignore` with the advisory id, a reason and an owner, and is
+# reviewed in the PR that adds it.
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+# Third-party licences: permissive allow-list only. No copyleft (GPL, LGPL, AGPL, MPL, EPL, CDDL).
+# Anything not listed fails the check and needs an explicit decision.
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    # Boost, permissive (xxhash-rust via redis)
+    "BSL-1.0",
+    # webpki-roots (Mozilla root store data)
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.93
+# The allow-list covers the whole planned stack; not every entry is in every build.
+unused-allowed-license = "allow"
+
+# Workspace crates declare their own licences and are unpublished (`publish = false`).
+[licenses.private]
+ignore = true
+
+# Crate bans.
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # One crypto stack: aws-lc-rs. No OpenSSL, no platform TLS.
+    { crate = "openssl", reason = "TLS and crypto come from rustls + aws-lc-rs only" },
+    { crate = "openssl-sys", reason = "TLS and crypto come from rustls + aws-lc-rs only" },
+    { crate = "native-tls", reason = "TLS comes from rustls only" },
+    { crate = "boring", reason = "second crypto stack; aws-lc-rs only" },
+    { crate = "boring-sys", reason = "second crypto stack; aws-lc-rs only" },
+    # ring is maintained but would be a second crypto implementation next to aws-lc-rs.
+    { crate = "ring", reason = "second crypto stack; use the aws-lc-rs rustls provider" },
+    # Unmaintained (RUSTSEC-2026-0543). Timestamps use std::time.
+    { crate = "chrono", reason = "unmaintained; use std::time" },
+    # RUSTSEC-2023-0071 (Marvin) in the 0.9 line; RSA verification goes through aws-lc-rs.
+    { crate = "rsa", reason = "second RSA implementation with an open advisory; use aws-lc-rs" },
+    # jsonwebtoken is used with `default-features = false, features = ["aws_lc_rs"]` only
+    # (ADR 0011). Its `rust_crypto` feature would pull these RustCrypto implementations.
+    { crate = "ed25519-dalek", reason = "second crypto stack; jsonwebtoken must use its aws_lc_rs backend" },
+    { crate = "p256", reason = "second crypto stack; jsonwebtoken must use its aws_lc_rs backend" },
+    { crate = "p384", reason = "second crypto stack; jsonwebtoken must use its aws_lc_rs backend" },
+    # One HTTP stack: hyper. opentelemetry-otlp's defaults would pull reqwest.
+    { crate = "reqwest", reason = "one HTTP stack; use hyper (opentelemetry-otlp with default-features = false)" },
+]
+
+# Sources: crates.io only. No git dependencies, no other registries.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

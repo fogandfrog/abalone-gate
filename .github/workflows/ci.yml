@@ -1,0 +1,289 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.commit }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+
+jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - id: diff
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+        run: |
+          code=true
+          image=true
+          if [ -n "$PR_BASE" ]; then
+            files="$RUNNER_TEMP/changed-files"
+            git diff --name-only --no-renames "$PR_BASE"...HEAD > "$files"
+            if ! grep -qvE '^(README\.md|CONTRIBUTING\.md|SECURITY\.md|ROADMAP\.md|docs/.+\.md|docs/assets/.+)$' "$files" && ! grep -q '^docs/contracts/' "$files"; then
+              code=false
+            fi
+            if ! grep -qE '(^|/)(Cargo\.(lock|toml)|LICENSE[^/]*|THIRD-PARTY-NOTICES.txt|Dockerfile[^/]*|build\.rs|rust-toolchain.toml)$|^(\.github/|\.cargo/|docker/|\.dockerignore)' "$files"; then
+              image=false
+            fi
+          elif [ -n "$RELEASE_COMMIT" ]; then
+            # Release has its own independent builds and scan.
+            image=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  lint:
+    name: Format, Clippy, dependency policy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      # rust-toolchain.toml lists no components so that sandboxed local builds
+      # with a read-only rustup home can use it; the lint job adds them here.
+      - run: rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.commit == github.sha }}
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo deny --locked check
+      - name: Verify third-party notices
+        run: |
+          cargo metadata --locked --format-version 1 | python3 -I .github/scripts/notices.py > "$RUNNER_TEMP/notices.txt"
+          diff -u THIRD-PARTY-NOTICES.txt "$RUNNER_TEMP/notices.txt"
+      - run: cargo machete
+
+  test:
+    name: Tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    services:
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ABALONE_TEST_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.commit == github.sha }}
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Unit and authentication integration tests
+        if: github.event_name == 'pull_request'
+        run: |
+          cargo nextest run --workspace --all-features --locked \
+            -E 'kind(lib) | kind(bin) | binary(e2e) | binary(flows) | binary(internal_tls) | binary(/^redteam_/)'
+      - if: github.event_name != 'pull_request'
+        run: cargo nextest run --workspace --all-features --locked --no-tests=warn
+      - if: github.event_name != 'pull_request'
+        run: cargo test --workspace --all-features --locked --doc
+
+  msrv:
+    name: Verifier crate on Rust 1.94
+    needs: changes
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.94.1 --profile minimal
+      - run: cargo +1.94.1 check -p abalone-verify --locked
+
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 45
+    env:
+      SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '5' || '60' }}
+      FUZZ_TOOLCHAIN: nightly-2026-12-01
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-fuzz@0.13.2
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      # cargo fuzz does not pass --locked: refuse a stale fuzz/Cargo.lock instead of resolving new versions.
+      - name: fuzz/Cargo.lock is current
+        run: cargo "+${FUZZ_TOOLCHAIN}" fetch --locked --manifest-path fuzz/Cargo.toml
+      # cargo-fuzz defaults --target to the triple it was built for, and the prebuilt binary is musl.
+      - name: Run every fuzz target
+        run: |
+          targets=$(cargo "+${FUZZ_TOOLCHAIN}" fuzz list)
+          test -n "$targets"
+          for target in $targets; do
+            cargo "+${FUZZ_TOOLCHAIN}" fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time="$SECONDS_PER_TARGET"
+          done
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && inputs.commit == github.sha
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          retention-days: 7
+          path: fuzz/artifacts
+
+  security:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/source-security.yml
+    with:
+      commit: ${{ inputs.commit || github.sha }}
+
+  image-build:
+    name: Linux binaries and image
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      copy: pr
+      tag: ci-${{ github.sha }}
+      commit: ${{ github.sha }}
+
+  trivy-image:
+    name: Trivy PR image and SBOM
+    needs: image-build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-pr
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-pr
+          path: dist
+      - name: Install Trivy (checksum verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/trivy.tgz" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+      - name: Scan the built image and compiled dependency SBOM
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          mkdir layout
+          tar -xf image.tar -C layout
+          "$RUNNER_TEMP/trivy" image --input layout --scanners vuln,secret --image-config-scanners misconfig,secret \
+            --format json --output "$RUNNER_TEMP/trivy-image-raw.json"
+          "$RUNNER_TEMP/trivy" sbom --format json --output "$RUNNER_TEMP/trivy-sbom-raw.json" "dist/abalone-ci-${COMMIT}.cdx.json"
+          for kind in image sbom; do
+            jq 'walk(if type == "object" then del(.Code, .Match) else . end)' "$RUNNER_TEMP/trivy-${kind}-raw.json" > "trivy-${kind}.json"
+          done
+          # Run both gates even when the first fails, so both summaries are available.
+          result=0
+          for kind in image sbom; do
+            jq -f .github/scripts/trivy-gate.jq "trivy-${kind}.json" || result=1
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trivy-pr-image
+          path: trivy-*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  complete:
+    name: CI complete
+    if: always()
+    needs: [changes, lint, test, msrv, fuzz, security, image-build, trivy-image]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require every applicable check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          printf '%s' "$RESULTS" | jq -e --arg event "$EVENT" '
+            def expected($run): if $run then "success" else "skipped" end;
+            (.changes.outputs.code == "true") as $code |
+            (.changes.outputs.image == "true") as $image |
+            ($event != "pull_request") as $full |
+            .changes.result == "success" and .security.result == "success"
+            and ($code or .changes.outputs.code == "false")
+            and ($image or .changes.outputs.image == "false")
+            and ($code or ($full | not))
+            and .lint.result == expected($code) and .test.result == expected($code)
+            and .fuzz.result == expected($code) and .msrv.result == expected($full)
+            and .["image-build"].result == expected($image) and .["trivy-image"].result == expected($image)
+          '

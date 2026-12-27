@@ -1,0 +1,187 @@
+name: Release build
+
+# One clean build of every release output, called twice by release.yml (copies `primary` and
+# `rebuild`, on separate runners). Each copy builds the static binary, the CycloneDX SBOM and the
+# image as an OCI archive, and reports their hashes as the outputs of its own job: a job cannot
+# set another job's outputs, so the `reproducible` job in release.yml compares two independent
+# reports (security review 2026-12-10 F1). The hashes are taken after the last build step, so
+# anything that changes one copy's files after the build (a process left behind by a build script,
+# a post-build tool) makes the copies disagree and stops the release.
+#
+# Runs every build script; contents: read only, no secret, no OIDC token. Both copies upload their
+# files (dist-<copy>, image-<copy>); later jobs use the primary's, checked against the agreed
+# hashes, and the rebuild's are there to compare when the copies differ.
+
+on:
+  workflow_call:
+    inputs:
+      copy:
+        description: "Which copy this is: primary or rebuild"
+        type: string
+        required: true
+      tag:
+        description: "Validated version tag (artifact names only)"
+        type: string
+        required: true
+      commit:
+        description: "Verified commit to build, resolved once by the caller"
+        type: string
+        required: true
+    outputs:
+      verifier_sha256:
+        description: SHA-256 of the static verifier
+        value: ${{ jobs.build.outputs.verifier_sha256 }}
+      binary_sha256:
+        description: SHA-256 of the static binary
+        value: ${{ jobs.build.outputs.binary_sha256 }}
+      image_digest:
+        description: Digest of the single image manifest in the OCI archive
+        value: ${{ jobs.build.outputs.image_digest }}
+      sbom_sha256:
+        description: SHA-256 of the CycloneDX SBOM
+        value: ${{ jobs.build.outputs.sbom_sha256 }}
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # aws-lc-sys would link an AWS-LC it finds through OPENSSL_DIR or pkg-config; always build the
+  # locked crate's own sources instead.
+  AWS_LC_SYS_USE_SYSTEM: "0"
+  TARGET: x86_64-unknown-linux-musl
+  # Ubuntu 24.04 package version; the reproducibility check catches any drift.
+  MUSL_TOOLS_VERSION: "1.2.4-2"
+  CYCLONEDX_VERSION: "0.5.10"
+  # The BuildKit daemon writes the image, so both copies must run the same one: pinned by digest
+  # (setup-buildx-action would otherwise pull the moving buildx-stable-1 tag). Bumped by hand.
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      verifier_sha256: ${{ steps.hashes.outputs.verifier_sha256 }}
+      binary_sha256: ${{ steps.hashes.outputs.binary_sha256 }}
+      image_digest: ${{ steps.hashes.outputs.image_digest }}
+      sbom_sha256: ${{ steps.hashes.outputs.sbom_sha256 }}
+    env:
+      TAG: ${{ inputs.tag }}
+      COPY: ${{ inputs.copy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      # No build cache here on purpose: release builds start clean (no cache poisoning, reproducible).
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends "musl-tools=${MUSL_TOOLS_VERSION}"
+
+      # Deterministic output: release profile with one
+      # codegen unit, stripped; every absolute build path remapped (cargo home first, then the
+      # rustup home, which may sit inside it, then the checkout); aws-lc-sys maps its own C
+      # sources with -ffile-prefix-map.
+      - name: Build static binary (reproducible flags)
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${rustup_home}=/rustup --remap-path-prefix=${GITHUB_WORKSPACE}=/build"
+          cargo build --release --locked --target "$TARGET" -p abalone -p abalone-verifier
+          if [ "$COPY" != rebuild ]; then
+            cargo build --release --locked --target "$TARGET" -p abalone-verifier --example verifier_fixture
+          fi
+          if strings "target/${TARGET}/release/abalone" "target/${TARGET}/release/abalone-verifier" | grep -F -e "$cargo_home" -e "$rustup_home" -e "$GITHUB_WORKSPACE"; then
+            echo "The binary embeds a build path"; exit 1
+          fi
+          mkdir -p dist image
+          cp "target/${TARGET}/release/abalone-verifier" "dist/abalone-verifier-${TAG}-x86_64-linux"
+          "target/${TARGET}/release/abalone-verifier" --version
+          cp "target/${TARGET}/release/abalone" "dist/abalone-${TAG}-x86_64-linux"
+          cp "target/${TARGET}/release/abalone" image/abalone
+          cp Dockerfile LICENSE THIRD-PARTY-NOTICES.txt image/
+          cp LICENSE-APACHE THIRD-PARTY-NOTICES.txt dist/
+
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-cyclonedx@${{ env.CYCLONEDX_VERSION }}
+      # With SOURCE_DATE_EPOCH set, cargo-cyclonedx leaves out the random serial number and takes
+      # the BOM timestamp from it, so both copies write the same file.
+      - name: SBOM (CycloneDX, reproducible mode)
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo cyclonedx --format json --target "$TARGET"
+          cp crates/abalone/*.cdx.json "dist/abalone-${TAG}.cdx.json"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+      # No BuildKit attestations: they would turn the archive into an index (with build times in
+      # it) around the image. The SBOM is attested by cosign in the sign workflow instead.
+      - name: Build image as an OCI archive (timestamps from the commit)
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --output "type=oci,dest=image.tar,rewrite-timestamp=true" image/
+
+      # Last step that reads the outputs: everything above has run by now.
+      - name: Hashes of every release output
+        id: hashes
+        run: |
+          mkdir image-layout && tar -xf image.tar -C image-layout
+          jq -e '.manifests | length == 1 and .[0].mediaType == "application/vnd.oci.image.manifest.v1+json"' \
+            image-layout/index.json > /dev/null || { echo "image.tar is not a single OCI image manifest"; cat image-layout/index.json; exit 1; }
+          digest=$(jq -r '.manifests[0].digest' image-layout/index.json)
+          binary=$(sha256sum "dist/abalone-${TAG}-x86_64-linux" | cut -d' ' -f1)
+          sbom=$(sha256sum "dist/abalone-${TAG}.cdx.json" | cut -d' ' -f1)
+          echo "${COPY}: binary ${binary}, image ${digest}, SBOM ${sbom}"
+          {
+            echo "verifier_sha256=$(sha256sum "dist/abalone-verifier-${TAG}-x86_64-linux" | cut -d' ' -f1)"
+            echo "binary_sha256=${binary}"
+            echo "image_digest=${digest}"
+            echo "sbom_sha256=${sbom}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ inputs.copy }}
+          retention-days: ${{ inputs.copy == 'pr' && 1 || 3 }}
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ inputs.copy }}
+          retention-days: ${{ inputs.copy == 'pr' && 1 || 3 }}
+          path: image.tar
+          if-no-files-found: error
+
+      - name: Package disposable gateway fixture for client CI
+        if: inputs.copy != 'rebuild'
+        run: |
+          mkdir clients
+          cp "target/${TARGET}/release/examples/verifier_fixture" clients/
+          cp "dist/abalone-verifier-${TAG}-x86_64-linux" clients/abalone-verifier
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.copy != 'rebuild'
+        with:
+          name: verifier-clients
+          retention-days: 1
+          path: clients/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.copy != 'rebuild'
+        with:
+          name: abalone-verifier-x86_64-linux
+          retention-days: 1
+          path: |
+            dist/abalone-verifier-*-x86_64-linux
+            dist/LICENSE-APACHE
+            dist/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error

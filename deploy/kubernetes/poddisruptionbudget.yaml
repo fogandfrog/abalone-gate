@@ -1,0 +1,15 @@
+# At most one replica down for voluntary disruptions (node drains, upgrades).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: abalone
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+spec:
+  maxUnavailable: 1
+  # A pod that is not ready (crash loop) does not block a node drain.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: abalone

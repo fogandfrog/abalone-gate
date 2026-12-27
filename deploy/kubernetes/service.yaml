@@ -1,0 +1,48 @@
+# Two Services, so the edge and the applications each get only the ports meant
+# for them. The NetworkPolicy, not the Service, is what enforces it.
+---
+# Public listener: the edge's target (cloudflared ingress rule
+# service: http://abalone.abalone.svc:8080). Never the internal ports.
+apiVersion: v1
+kind: Service
+metadata:
+  name: abalone
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: abalone
+  ports:
+    - name: http
+      port: 8080
+      targetPort: public
+      protocol: TCP
+---
+# Internal listeners: health and metrics on 9090 (plain HTTP, for Prometheus);
+# the same endpoints plus the lookup API and the JWKS on 9443 (TLS, client
+# certificates for lookup.require_mtls). Outside development the lookup API and
+# the JWKS are served only on 9443; on 9090 they answer 404 (lookup-api.md §2).
+# Applications call 9443 only. The internal TLS certificate names
+# abalone-internal.abalone.svc (docs/deployment.md §5.1).
+apiVersion: v1
+kind: Service
+metadata:
+  name: abalone-internal
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: abalone
+  ports:
+    - name: http-metrics # health and metrics only
+      port: 9090
+      targetPort: internal
+      protocol: TCP
+    - name: https-internal
+      port: 9443
+      targetPort: internal-tls
+      protocol: TCP

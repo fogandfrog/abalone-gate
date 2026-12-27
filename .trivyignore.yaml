@@ -1,0 +1,5 @@
+misconfigurations:
+  - id: AVD-KSV-0109
+    paths:
+      - deploy/kubernetes/configmap.yaml
+    statement: The flagged id_token claim selectors are public claim names. Credentials are read from mounted Secret files; this ConfigMap contains only their paths. Secret scanning remains enabled.

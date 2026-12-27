@@ -1,0 +1,153 @@
+# docs/deployment.md §7 explains each rule and how to verify the policy
+# (threat-model P12). Everything not listed is denied for the selected pods.
+# Assumed labels: the edge is cloudflared in namespace "cloudflared", Prometheus
+# in "monitoring", the OpenTelemetry collector in "observability", the wiki in
+# "wiki", Redis in this namespace. Adjust the selectors to your cluster.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: abalone
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: abalone
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: abalone
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Public listener: only from the edge. Behind a Google Cloud load balancer,
+    # replace this rule with the one in docs/deployment.md §6.4.
+    # For Traefik replace BOTH cloudflared selectors below with the Traefik
+    # namespace and pod label (§6.7). Keep them in the same source entry.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cloudflared
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudflared
+      ports:
+        - port: 8080
+          protocol: TCP
+    # Internal listener (plain HTTP): health and metrics only, for Prometheus.
+    # Never add applications here: outside development the lookup API and the
+    # JWKS are served only on the TLS listener below (lookup-api.md §2).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: 9090
+          protocol: TCP
+    # Internal TLS listener: applications that call the lookup API (with a
+    # client certificate when they set lookup.require_mtls) or fetch the JWKS.
+    # One entry per application namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: wiki
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wiki
+      ports:
+        - port: 9443
+          protocol: TCP
+  egress:
+    # DNS (cluster DNS pods; see §7 for NodeLocal DNSCache).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Redis (session_store.redis_url).
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - port: 6380
+          protocol: TCP
+    # Upstreams: one entry per [[upstreams]] url, on the pod's port.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: wiki
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: wiki
+      ports:
+        - port: 3443
+          protocol: TCP
+    # OTLP/HTTP collector over TLS (OTEL_EXPORTER_OTLP_ENDPOINT,
+    # docs/deployment.md §8).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+    # Identity providers over HTTPS (discovery, JWKS, token, userinfo, profile
+    # pictures): public addresses only. The exceptions keep private, shared,
+    # link-local (cloud metadata server) and other special ranges out.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# Redis accepts connections only from Abalone, and from its own pods for
+# replication and failover.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis
+  namespace: abalone
+  labels:
+    app.kubernetes.io/name: redis
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: abalone
+      ports:
+        - port: 6380
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis

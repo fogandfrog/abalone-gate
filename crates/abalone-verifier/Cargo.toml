@@ -1,0 +1,31 @@
+[package]
+name = "abalone-verifier"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+abalone-verify.workspace = true
+aws-lc-rs.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+libc.workspace = true
+httpdate.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "signal", "net", "time", "sync", "io-util"] }
+
+[dev-dependencies]
+abalone-core.workspace = true
+abalone-jwt.workspace = true
+
+[lints]
+workspace = true

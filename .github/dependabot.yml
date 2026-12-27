@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # The workspace and fuzz/ share the versions in Cargo.toml but have a lockfile each, and CI
+  # builds both with --locked. One entry updates them in one pull request; one entry per
+  # directory opens two, and neither can pass alone.
+  - package-ecosystem: cargo
+    directories: ["/", "/fuzz"]
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      cargo:
+        patterns: ["*"]
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }
+  # Rust toolchain in rust-toolchain.toml (std security releases).
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    cooldown: { default-days: 7 }

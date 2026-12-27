@@ -1,0 +1,35 @@
+[package]
+name = "abalone-proxy"
+description = "hyper-based transport: header hygiene, forwarding, upgrades and limits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+abalone-core.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "http2", "server", "client"] }
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "server-auto", "http1", "http2", "tokio"] }
+rustls.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "time", "sync", "io-util", "macros"] }
+tower.workspace = true
+
+[dev-dependencies]
+abalone-core = { workspace = true, features = ["fuzzing"] }
+h2.workspace = true
+proptest.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

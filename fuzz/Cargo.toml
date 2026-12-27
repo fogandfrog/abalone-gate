@@ -1,0 +1,106 @@
+# Fuzz targets (docs/security-requirements.md "Fuzz targets"). Outside the workspace:
+# nightly only, run with `cargo +nightly fuzz run <target>` from this directory.
+[package]
+name = "abalone-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+abalone-core = { path = "../crates/abalone-core", features = ["fuzzing"] }
+abalone-verify = { path = "../crates/abalone-verify" }
+abalone-oidc = { path = "../crates/abalone-oidc" }
+abalone-proxy = { path = "../crates/abalone-proxy" }
+abalone-session = { path = "../crates/abalone-session" }
+http = "=1.6.0"
+libfuzzer-sys = "=0.4.13"
+
+[workspace]
+
+[[bin]]
+name = "canonicalise"
+path = "fuzz_targets/canonicalise.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "route_match"
+path = "fuzz_targets/route_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_parse"
+path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jws_verify"
+path = "fuzz_targets/jws_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jws_header"
+path = "fuzz_targets/jws_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwks_parse"
+path = "fuzz_targets/jwks_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookie_parse"
+path = "fuzz_targets/cookie_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sealed_record"
+path = "fuzz_targets/sealed_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_callback_query"
+path = "fuzz_targets/oidc_callback_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_response"
+path = "fuzz_targets/token_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header_hygiene"
+path = "fuzz_targets/header_hygiene.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_address"
+path = "fuzz_targets/client_address.rs"
+test = false
+doc = false
+bench = false

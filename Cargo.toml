@@ -1,0 +1,120 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/*"]
+exclude = ["spikes", "fuzz"]
+
+[workspace.package]
+version = "0.1.0-beta.15"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-only"
+publish = false
+repository = "https://github.com/fogandfrog/abalone-gate"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# No panics on the request path (docs/security-requirements.md). Tests are exempt through clippy.toml.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mem_forget = "deny"
+exit = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+debug = false
+
+# Exact pins reviewed in docs/dependencies.md. A crate lists only what it uses
+# (`foo.workspace = true`); cargo-machete enforces that in CI.
+[workspace.dependencies]
+# Internal crates
+abalone-core = { path = "crates/abalone-core" }
+abalone-jwt = { path = "crates/abalone-jwt" }
+abalone-oidc = { path = "crates/abalone-oidc" }
+abalone-proxy = { path = "crates/abalone-proxy" }
+abalone-session = { path = "crates/abalone-session" }
+abalone-telemetry = { path = "crates/abalone-telemetry" }
+abalone-verify = { path = "crates/abalone-verify" }
+
+# Runtime and HTTP
+tokio = { version = "=1.54.2", default-features = false }
+hyper = { version = "=1.13.1", default-features = false }
+hyper-util = { version = "=0.1.22", default-features = false }
+http = "=1.6.0"
+httpdate = "=1.0.4"
+http-body = "=1.1.0"
+http-body-util = "=0.1.5"
+h2 = "=0.4.21"
+bytes = "=1.12.2"
+axum = { version = "=0.8.9", default-features = false }
+tower = { version = "=0.5.3", default-features = false }
+tower-http = { version = "=0.7.1", default-features = false }
+
+# TLS (outbound, and the optional internal TLS listener)
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum", "logging"] }
+hyper-rustls = { version = "=0.27.11", default-features = false, features = ["aws-lc-rs", "http1", "http2", "webpki-tokio"] }
+webpki-roots = "=1.0.12"
+# Server side of the internal TLS listener. Both already in the graph through
+# hyper-rustls and rustls; `default-features = false` keeps TLS 1.2 out.
+tokio-rustls = { version = "=0.26.6", default-features = false }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["std"] }
+
+# Cryptography: aws-lc-rs only
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
+zeroize = { version = "=1.9.2", features = ["std"] }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
+
+# Session store
+redis = { version = "=1.8.5", default-features = false, features = ["acl", "tokio-comp", "tokio-rustls-comp", "connection-manager", "sentinel"] }
+
+# Configuration and data formats
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+toml = "=1.2.3"
+url = "=2.5.9"
+# UTS #46 processing of email domains (configuration.md §2.11.1); already in the graph through url.
+idna = "=1.1.0"
+base64 = "=0.23.1"
+cookie = { version = "=0.18.3", default-features = false }
+thiserror = "=2.0.21"
+# `O_NONBLOCK` and `O_NOCTTY` for opening secret files (abalone-core secret.rs, wave C
+# review CX-F2-02); constants only. Already in the graph through tokio and others.
+libc = "=0.2.191"
+
+# Telemetry
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.23", default-features = false }
+opentelemetry = "=0.33.1"
+opentelemetry_sdk = "=0.33.1"
+opentelemetry-otlp = { version = "=0.33.1", default-features = false }
+opentelemetry-http = "=0.33.1"
+opentelemetry-appender-tracing = "=0.33.1"
+tracing-opentelemetry = "=0.34.0"
+prometheus-client = "=0.26.0"
+# Test-only: decoding OTLP export requests (both already in the graph through opentelemetry-otlp).
+opentelemetry-proto = { version = "=0.33.1", default-features = false }
+prost = "=0.14.6"
+
+# CLI
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+
+# Tests
+proptest = "=1.12.0"
+tokio-tungstenite = { version = "=0.30.0", default-features = false }
+# Test certificates, on aws-lc-rs (no ring).
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }

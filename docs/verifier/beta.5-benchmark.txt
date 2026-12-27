@@ -1,0 +1,38 @@
+8d2d722dda6715dd26d63e2df537d592034ff3084c9701405cc7116b6fc16609  clients/abalone-verifier
+Python 3.12.3
+cpu.max 200000 100000
+memory.max 1073741824
+pids.max 128
+pinned n=128 workers=8 req/s=1380.8 p50=5.18ms p95=9.82ms cpu=0.118s
+socket n=128 workers=8 req/s=3512.5 p50=1.80ms p95=3.74ms cpu=0.020s
+warm HTTPS CLI n=128 workers=8 req/s=1344.7 p50=5.36ms p95=10.48ms cpu=0.129s
+cold HTTPS CLI n=32 workers=8 req/s=31.4 p50=248.17ms p95=285.71ms cpu=1.838s
+identity warm n=128 workers=8 req/s=3606.0 p50=1.81ms p95=3.84ms cpu=0.030s
+identity cold n=64 workers=8 req/s=726.0 p50=10.08ms p95=14.05ms cpu=0.050s
+CLI pinned n=16 medianPeakRssKiB=3452.0 maxPeakRssKiB=3452
+CLI warm n=16 medianPeakRssKiB=3708.0 maxPeakRssKiB=3708
+CLI cold n=16 medianPeakRssKiB=4988.0 maxPeakRssKiB=4988
+memory pinned workers=1 idleKiB=0 burstPeakKiB=720 runPeakKiB=1220
+memory warm workers=1 idleKiB=0 burstPeakKiB=736 runPeakKiB=1264
+memory cold workers=1 idleKiB=0 burstPeakKiB=1072 runPeakKiB=3020
+memory socket workers=1 idleKiB=692 burstPeakKiB=900 runPeakKiB=1148
+memory identity-hit workers=1 idleKiB=900 burstPeakKiB=1052 runPeakKiB=1296
+memory identity-miss workers=1 idleKiB=1016 burstPeakKiB=1216 runPeakKiB=1388
+memory pinned workers=8 idleKiB=0 burstPeakKiB=2108 runPeakKiB=3616
+memory warm workers=8 idleKiB=0 burstPeakKiB=2180 runPeakKiB=3588
+memory cold workers=8 idleKiB=0 burstPeakKiB=5812 runPeakKiB=7456
+memory socket workers=8 idleKiB=652 burstPeakKiB=1032 runPeakKiB=1072
+memory identity-hit workers=8 idleKiB=1008 burstPeakKiB=1236 runPeakKiB=1392
+memory identity-miss workers=8 idleKiB=992 burstPeakKiB=1624 runPeakKiB=1872
+memory pinned workers=16 idleKiB=0 burstPeakKiB=2268 runPeakKiB=6176
+memory warm workers=16 idleKiB=0 burstPeakKiB=1836 runPeakKiB=5908
+memory cold workers=16 idleKiB=0 burstPeakKiB=11124 runPeakKiB=13068
+memory socket workers=16 idleKiB=720 burstPeakKiB=932 runPeakKiB=1212
+memory identity-hit workers=16 idleKiB=952 burstPeakKiB=1196 runPeakKiB=1460
+memory identity-miss workers=16 idleKiB=972 burstPeakKiB=2188 runPeakKiB=2252
+memory pinned workers=32 idleKiB=0 burstPeakKiB=10568 runPeakKiB=10568
+memory warm workers=32 idleKiB=0 burstPeakKiB=4488 runPeakKiB=10080
+memory cold workers=32 idleKiB=0 burstPeakKiB=22736 runPeakKiB=23616
+memory socket workers=32 idleKiB=676 burstPeakKiB=1332 runPeakKiB=1332
+memory identity-hit workers=32 idleKiB=876 burstPeakKiB=1212 runPeakKiB=1332
+memory identity-miss workers=32 idleKiB=1128 burstPeakKiB=3032 runPeakKiB=3032

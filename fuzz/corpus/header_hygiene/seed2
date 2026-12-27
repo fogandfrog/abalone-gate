@@ -1,0 +1,4 @@
+3set-cookie: __Host-abalone-session=x; Path=/; Secure
+set-cookie: app=1
+abalone-assertion: x
+connection: close

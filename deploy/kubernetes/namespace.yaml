@@ -1,0 +1,13 @@
+# Example manifests for Abalone Gate; docs/deployment.md explains every choice.
+# The namespace enforces the "restricted" Pod Security Standard, which the Abalone
+# pod meets (non-root, no privilege escalation, all capabilities dropped,
+# RuntimeDefault seccomp profile).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: abalone
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

@@ -1,0 +1,1 @@
+{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo","kid":"kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k","alg":"EdDSA","use":"sig","key_ops":["verify"]},{"kty":"AKP","alg":"ML-DSA-65","pub":"AA"}]}

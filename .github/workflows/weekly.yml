@@ -1,0 +1,123 @@
+name: Weekly security
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+
+jobs:
+  advisories:
+    name: New advisories against main
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check advisories
+
+  source:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/source-security.yml
+    with:
+      commit: ${{ github.sha }}
+      full_history: true
+
+  released-targets:
+    name: Select newest stable and beta releases
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      count: ${{ steps.targets.outputs.count }}
+    steps:
+      - name: Resolve published releases to immutable image digests and SBOMs
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          gh api --paginate --slurp "repos/${REPOSITORY}/releases?per_page=100" > releases.json
+          jq '[.[][] | select(.draft == false)] | [
+            ([.[] | select(.prerelease == false)] | sort_by(.published_at) | last),
+            ([.[] | select(.prerelease == true and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+$")))] | sort_by(.published_at) | last)
+          ] | map(select(. != null))' releases.json > selected.json
+          echo '[]' > targets.json
+          while IFS= read -r release; do
+            tag=$(jq -er '.tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-beta\\.[0-9]+)?$"))' <<< "$release")
+            manifest_id=$(jq -er '[.assets[] | select(.name == "release.json")] | select(length == 1) | .[0].id | select(type == "number")' <<< "$release")
+            sbom_id=$(jq -er --arg name "abalone-${tag}.cdx.json" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0].id | select(type == "number")' <<< "$release")
+            gh api -H 'Accept: application/octet-stream' "repos/${REPOSITORY}/releases/assets/${manifest_id}" > manifest.json
+            jq -e --arg tag "$tag" '.tag == $tag and (.image_digest | test("^sha256:[0-9a-f]{64}$")) and (.sbom_sha256 | test("^[0-9a-f]{64}$"))' manifest.json > /dev/null
+            jq --arg tag "$tag" --argjson sbom_id "$sbom_id" --slurpfile manifest manifest.json \
+              '. + [{tag: $tag, digest: $manifest[0].image_digest, sbom_id: $sbom_id, sbom_sha256: $manifest[0].sbom_sha256}]' targets.json > next.json
+            mv next.json targets.json
+          done < <(jq -c '.[]' selected.json)
+          # Shared image digests can still have distinct dependency SBOMs; retain both.
+          jq -c '{include: .}' targets.json | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
+          jq -r '"count=\(length)"' targets.json >> "$GITHUB_OUTPUT"
+          jq '[.[] | {tag, digest}]' targets.json
+
+  trivy-released:
+    name: Trivy ${{ matrix.tag }} image and SBOM
+    needs: released-targets
+    if: needs.released-targets.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.released-targets.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Trivy (checksum verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/trivy.tgz" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+      - name: Scan published image and verified dependency SBOM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          IMAGE_DIGEST: ${{ matrix.digest }}
+          SBOM_ID: ${{ matrix.sbom_id }}
+          SBOM_SHA256: ${{ matrix.sbom_sha256 }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' "repos/${REPOSITORY}/releases/assets/${SBOM_ID}" > "$RUNNER_TEMP/release.cdx.json"
+          echo "${SBOM_SHA256}  $RUNNER_TEMP/release.cdx.json" | sha256sum -c -
+          "$RUNNER_TEMP/trivy" image --image-src remote --scanners vuln,secret --image-config-scanners misconfig,secret \
+            --format json --output "$RUNNER_TEMP/trivy-image-raw.json" "ghcr.io/${REPOSITORY}@${IMAGE_DIGEST}"
+          "$RUNNER_TEMP/trivy" sbom --format json --output "$RUNNER_TEMP/trivy-sbom-raw.json" "$RUNNER_TEMP/release.cdx.json"
+          for kind in image sbom; do
+            jq 'walk(if type == "object" then del(.Code, .Match) else . end)' "$RUNNER_TEMP/trivy-${kind}-raw.json" > "trivy-${kind}.json"
+          done
+          result=0
+          for kind in image sbom; do
+            jq -f .github/scripts/trivy-gate.jq "trivy-${kind}.json" || result=1
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trivy-weekly-${{ matrix.tag }}
+          path: trivy-*.json
+          if-no-files-found: ignore
+          retention-days: 14

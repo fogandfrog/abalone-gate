@@ -30,7 +30,7 @@ jobs:
   source:
     permissions:
       contents: read
-    uses: ./.github/workflows/source-security.yml
+    uses: $/.github/workflows/source-security.yml
     with:
       commit: ${{ github.sha }}
       full_history: true

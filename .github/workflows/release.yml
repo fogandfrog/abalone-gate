@@ -82,7 +82,7 @@ jobs:
     needs: verify
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
     with:
       commit: ${{ needs.verify.outputs.commit }}
 
@@ -90,7 +90,7 @@ jobs:
     needs: [verify, build-primary]
     permissions:
       contents: read
-    uses: ./.github/workflows/verifier.yml
+    uses: $/.github/workflows/verifier.yml
     with:
       commit: ${{ needs.verify.outputs.commit }}
 
@@ -99,7 +99,7 @@ jobs:
     needs: verify
     permissions:
       contents: read
-    uses: ./.github/workflows/release-build.yml
+    uses: $/.github/workflows/release-build.yml
     with:
       copy: primary
       tag: ${{ inputs.tag }}
@@ -110,7 +110,7 @@ jobs:
     needs: verify
     permissions:
       contents: read
-    uses: ./.github/workflows/release-build.yml
+    uses: $/.github/workflows/release-build.yml
     with:
       copy: rebuild
       tag: ${{ inputs.tag }}

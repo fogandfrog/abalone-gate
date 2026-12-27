@@ -16,7 +16,7 @@ Fog&Frog maintains Abalone Gate. It supports HTTP, streaming and WebSockets, wit
 
 Use the [Rust library](crates/abalone-verify) or the [local verifier](docs/contracts/verifier-api.md) for PHP, Python and other languages.
 
-**Beta** · [v0.1.0-beta.15](https://github.com/fogandfrog/abalone-gate/releases/tag/v0.1.0-beta.15) · [Deployment guide](docs/deployment.md) · [Security policy](SECURITY.md)
+**Beta** · [v0.1.0-beta.15](https://github.com/fogandfrog/abalone-gate/releases/tag/v0.1.0-beta.15) · [Verify a release](docs/releases.md) · [Deployment guide](docs/deployment.md) · [Security policy](SECURITY.md)
 
 ## Quickstart
 

@@ -197,7 +197,7 @@ jobs:
   security:
     permissions:
       contents: read
-    uses: ./.github/workflows/source-security.yml
+    uses: $/.github/workflows/source-security.yml
     with:
       commit: ${{ inputs.commit || github.sha }}
 
@@ -207,7 +207,7 @@ jobs:
     if: needs.changes.outputs.image == 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/release-build.yml
+    uses: $/.github/workflows/release-build.yml
     with:
       copy: pr
       tag: ci-${{ github.sha }}

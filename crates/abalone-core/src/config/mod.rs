@@ -1119,6 +1119,16 @@ pub struct Telemetry {
     pub log_email: bool,
     #[serde(default)]
     pub deployment: String,
+    /// Off unless present.
+    #[serde(default)]
+    pub error_reporting: Option<ErrorReporting>,
+}
+
+/// `[telemetry.error_reporting]`: internal errors to Sentry or GlitchTip.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorReporting {
+    pub dsn_file: SecretFile,
 }
 
 /// Operational log format.

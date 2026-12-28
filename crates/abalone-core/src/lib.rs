@@ -10,6 +10,7 @@ pub mod canon;
 pub mod claims;
 pub mod config;
 pub mod domain;
+pub mod dsn;
 pub mod explain;
 pub mod policy;
 pub mod request_limit;

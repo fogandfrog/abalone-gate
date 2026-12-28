@@ -324,6 +324,7 @@ impl<B: Backend, C: HttpClient, F: Fetch> Endpoints for AbaloneEndpoints<B, C, F
         if handled.response.status() == StatusCode::TOO_MANY_REQUESTS {
             s.telemetry.metrics().login_rate_limited();
         }
+        s.check_handled(&handled, &head);
         if !handled.events.is_empty() {
             let subject = match before.first() {
                 Some(v) => Some(v.clone()),

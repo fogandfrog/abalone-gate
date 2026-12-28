@@ -352,6 +352,7 @@ The policy selects the Abalone pods for both directions, so everything not liste
 | Out | Redis | 6380 | Session store. |
 | Out | Each upstream | Its pod port | One rule per `[[upstreams]]` entry. |
 | Out | OpenTelemetry collector | 4318 | OTLP/HTTP over TLS (§8), only if `OTEL_EXPORTER_OTLP_ENDPOINT` is set. |
+| Out | Sentry or GlitchTip | Its port | Error reports, only if `[telemetry.error_reporting]` is set (§8). A public one on port 443 needs no rule of its own; `networkpolicy.yaml` has none. |
 | Out | Public IPv4 addresses | 443 | Identity providers (discovery, JWKS, token, userinfo) and profile pictures. Private, shared, loopback, link-local (including the cloud metadata server) and multicast ranges are excluded. |
 
 A second policy lets Redis accept connections only from Abalone and from the other Redis pods (replication, failover).
@@ -407,8 +408,9 @@ The allowed paths are verified by normal operation: a sign-in through the edge, 
 ## 8. Telemetry
 
 - **Audit and logs** go to stdout, the complete audit record (ADR 0013); collect container logs with the cluster's log pipeline. `ABALONE_LOG` overrides the operational log level of Abalone's own crates.
-- **OTLP** is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; traces and logs go over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces` and `<endpoint>/v1/logs`, configured only through the standard `OTEL_*` variables (configuration.md §1). A slow collector drops records (`abalone_otlp_dropped_total`) and never slows requests.
+- **OTLP** is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; traces and logs go over OTLP/HTTP (protobuf) to `<endpoint>/v1/traces` and `<endpoint>/v1/logs`, configured only through the standard `OTEL_*` variables (configuration.md §1). Records are dropped when the collector is slow or refuses them (`abalone_otlp_dropped_total`); requests are never slowed.
 - **OTLP over TLS.** Use an `https://` endpoint (security review N3): logs and audit events carry user identifiers (Abalone's `sub` and the provider's subject), session hashes, client addresses, routes and refusal reasons, which must not cross the cluster network in clear. Abalone verifies the collector's certificate against the Mozilla root set built into the binary (configuration.md §2.13); it does not read `OTEL_EXPORTER_OTLP_CERTIFICATE`, so a collector certificate from an internal CA is refused. The collector therefore needs a certificate from a public CA for a name in your domain (for example from a cert-manager ACME issuer with a DNS-01 solver), and that name must resolve, from Abalone's pods, to the collector's Service, so the traffic stays in the cluster under the egress rule of §7.1. The example uses `https://otel.example.com:4318`. Abalone refuses to start with a plain `http://` endpoint unless its host is loopback (`localhost`, `127.0.0.0/8`, `[::1]`), that is a collector container in Abalone's own pod (security review 2026-12-11): a service mesh or a node-local agent is not enough, since Abalone cannot tell that one is there.
+- **Internal errors** (panics and failed internal checks, audit-events.md §8) are logged at level `error`: alert on `abalone_internal_errors_total`. To get them as issues in Sentry or GlitchTip, store the project's DSN in `abalone-secrets`, mount it with the other secrets (§3.1) and set `[telemetry.error_reporting] dsn_file` (configuration.md §2.13). The server needs a publicly trusted certificate, as the OTLP collector does. If it runs in the cluster, add an egress rule for it (§7.1).
 - **Replica name.** Audit events carry the pod name in `replica`, from `HOSTNAME`, which Kubernetes sets.
 - **Metrics** on `/metrics` (port 9090), OpenMetrics, every name prefixed `abalone_`; label values come only from configuration and fixed sets.
 

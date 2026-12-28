@@ -206,7 +206,7 @@ Columns: threat, attacker, mitigation, residual risk, test. "SR" = `docs/securit
 |---|---|---|---|---|---|
 | T59 | Misconfiguration exposes a route (wrong mode, missing policy, shadowing `/.abalone/`) | A8 | Full validation at startup; `config validate` in CI; `explain` (ADR 0003) | Valid but wrong intent | SR "Routing and headers" |
 | T60 | Secrets placed inline in the configuration file and committed to git | A8 | No schema key takes a secret value and unknown keys are errors, so an inline secret cannot be expressed (configuration.md §1, P16) | A secret pasted into a non-secret field (a comment, a claim constant) | SR "Routing and headers": configuration validation |
-| T61 | Credentials or personal data in logs, spans, metric labels or OTLP export | — | Content rules on every sink, fixed span schema without query, dependency logs capped at `info`, labels from configuration only (audit-events.md §4, ADR 0013) | — | SR "Telemetry": canary test at trace level |
+| T61 | Credentials or personal data in logs, spans, metric labels, OTLP export or error reports | — | Content rules on every sink, formatted panic messages withheld, fixed span schema without query, dependency logs capped at `info`, labels from configuration only (audit-events.md §4, ADR 0013) | — | SR "Telemetry": canary test at trace level |
 | T62 | Audit events lost or altered | A4, A8 | stdout is authoritative and shipped off the node (ADR 0013) | Node-level attacker before shipping. Accepted residual R7. | — |
 | T63 | Malicious crate, action or base image | A9 | cargo-deny, pinned versions and actions, Dependabot review, signed images, SBOM (SR "Engineering rules") | Malicious code in a reviewed version; C code in aws-lc-sys | — |
 

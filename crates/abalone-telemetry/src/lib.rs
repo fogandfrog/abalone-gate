@@ -2,18 +2,21 @@
 //!
 //! Events are typed records with exactly the contract's fields; there is no free-form
 //! message or map field (§4). [`render`] writes the JSON line, [`sink::Telemetry`] is the
-//! process hub (stdout, metrics, optional OTLP export through [`otlp`]).
+//! process hub (stdout, metrics, optional OTLP export through [`otlp`], internal errors to
+//! Sentry or GlitchTip through [`errors`]).
 
 use abalone_core::policy::{DenyReason, UnixTime};
 use abalone_core::units::Id;
 use std::net::IpAddr;
 
+pub mod errors;
 pub mod metrics;
 pub mod otlp;
 pub mod render;
 pub mod sink;
 pub mod time;
 
+pub use errors::{InternalError, Reporter, install_panic_hook};
 pub use render::SinkContext;
 pub use sink::{
     Capture, Exporter, Level, LineWriter, LogValue, SpanRecord, Stdout, Telemetry, span_id_for,

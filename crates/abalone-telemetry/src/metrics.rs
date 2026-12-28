@@ -37,7 +37,11 @@ pub(crate) mod help {
     pub(crate) const LOOKUP_REQUESTS: &str = "Lookup API requests, by application and status";
     pub(crate) const LOGIN_RATE_LIMITED: &str = "Login starts refused by login_starts_per_ip";
     pub(crate) const REQUEST_LIMITED: &str = "Requests over a configured request limit, by limit, route and action (observe: let through)";
-    pub(crate) const OTLP_DROPPED: &str = "Telemetry records dropped by the OTLP export queue";
+    pub(crate) const OTLP_DROPPED: &str =
+        "Log records and spans not exported over OTLP: the queue was full or the export failed";
+    pub(crate) const INTERNAL_ERRORS: &str =
+        "Abalone's own errors (audit-events.md §8), by code: panics and failed internal checks";
+    pub(crate) const ERROR_REPORTS_DROPPED: &str = "Internal errors not delivered to Sentry or GlitchTip: the queue was full or the server refused them";
 }
 
 /// Store integrity failures counted outside telemetry (by the session store's sealer):
@@ -49,6 +53,7 @@ pub type IntegritySource = Arc<dyn Fn() -> Vec<(&'static str, u64)> + Send + Syn
 #[derive(Default)]
 pub(crate) struct Sources {
     integrity: OnceLock<IntegritySource>,
+    reports_dropped: OnceLock<Arc<AtomicU64>>,
 }
 
 impl std::fmt::Debug for Sources {
@@ -62,6 +67,12 @@ impl std::fmt::Debug for Sources {
 impl Sources {
     fn integrity(&self) -> Vec<(&'static str, u64)> {
         self.integrity.get().map(|f| f()).unwrap_or_default()
+    }
+
+    fn reports_dropped(&self) -> u64 {
+        self.reports_dropped
+            .get()
+            .map_or(0, |n| n.load(Ordering::Relaxed))
     }
 }
 
@@ -109,6 +120,9 @@ pub struct Metrics {
     login_rate_limited: Counter,
     request_limited: Family<L3, Counter>,
     otlp_dropped: Counter,
+    internal_errors: Family<L1, Counter>,
+    reports_dropped: Counter,
+    reports_dropped_seen: AtomicU64,
     sources: Arc<Sources>,
     /// The OTLP instruments, when OTLP export is on.
     otel: Option<otel::Instruments>,
@@ -145,6 +159,8 @@ impl Metrics {
         let login_rate_limited = Counter::default();
         let request_limited = Family::<L3, Counter>::default();
         let otlp_dropped = Counter::default();
+        let internal_errors = Family::<L1, Counter>::default();
+        let reports_dropped = Counter::default();
         registry.register("requests", help::REQUESTS, requests.clone());
         registry.register(
             "request_duration_seconds",
@@ -189,6 +205,16 @@ impl Metrics {
             request_limited.clone(),
         );
         registry.register("otlp_dropped", help::OTLP_DROPPED, otlp_dropped.clone());
+        registry.register(
+            "internal_errors",
+            help::INTERNAL_ERRORS,
+            internal_errors.clone(),
+        );
+        registry.register(
+            "error_reports_dropped",
+            help::ERROR_REPORTS_DROPPED,
+            reports_dropped.clone(),
+        );
         store_up.set(1);
         let sources = Arc::new(Sources::default());
         let otel = meter.map(|m| otel::Instruments::new(m, Arc::clone(&sources)));
@@ -207,6 +233,9 @@ impl Metrics {
             login_rate_limited,
             request_limited,
             otlp_dropped,
+            internal_errors,
+            reports_dropped,
+            reports_dropped_seen: AtomicU64::new(0),
             sources,
             otel,
         }
@@ -288,12 +317,31 @@ impl Metrics {
         let _ = self.sources.integrity.set(source);
     }
 
-    /// Brings the Prometheus counters fed by [`Self::set_integrity_source`] up to date
+    /// Where `abalone_error_reports_dropped_total` comes from: the reporter's own count.
+    pub(crate) fn set_reports_dropped(&self, dropped: Arc<AtomicU64>) {
+        let _ = self.sources.reports_dropped.set(dropped);
+    }
+
+    /// An internal error (audit-events.md §8); `code` is from its fixed set.
+    pub fn internal_error(&self, code: &'static str) {
+        if let Some(o) = &self.otel {
+            o.internal_error(code);
+        }
+        self.internal_errors
+            .get_or_create(&[("code", code.to_owned())])
+            .inc();
+    }
+
+    /// Brings the Prometheus counters fed by [`Self::set_integrity_source`] and the error
+    /// reporter up to date
     /// (before a scrape; the OTLP export reads the source itself).
     pub(crate) fn sync_sources(&self) {
         for (slot, (record_type, total)) in self.sources.integrity().into_iter().enumerate() {
             self.sync_integrity(slot, record_type, total);
         }
+        let total = self.sources.reports_dropped();
+        let before = self.reports_dropped_seen.swap(total, Ordering::Relaxed);
+        self.reports_dropped.inc_by(total.saturating_sub(before));
     }
 
     /// Brings `store_integrity_failures{type}` up to `total`. `slot` is the record type's
@@ -417,6 +465,7 @@ mod tests {
         m.sync_sources();
         m.lookup(None, 401);
         m.request_limited("per-client", "wiki", "enforce");
+        m.internal_error("panic");
         let text = m.encode();
         let mut prometheus: Vec<String> = text
             .lines()

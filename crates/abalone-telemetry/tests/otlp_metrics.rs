@@ -213,6 +213,7 @@ async fn otlp_metrics_match_prometheus() {
     m.lookup(Some("app"), 200);
     m.login_rate_limited();
     m.request_limited("per-client", "wiki", "observe");
+    m.internal_error("panic");
     t.audit(
         Envelope::default(),
         Event::StoreUnavailable {

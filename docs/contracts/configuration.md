@@ -279,7 +279,19 @@ OTLP export is configured only through the standard `OTEL_*` environment variabl
 | `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between two metric exports; default `60000`. Metrics are also exported once at shutdown. |
 | `OTEL_SDK_DISABLED` | `true` turns export off whatever the endpoint. |
 
-Each export request times out after 10 s. Records wait in a queue of 8,192 for export; when it is full they are dropped and counted in `abalone_otlp_dropped_total`, so a slow or unreachable collector never delays a request. At shutdown, exporting what is queued and a last metric collection takes at most 5 s, then the rest is lost (stdout keeps the complete audit record). Metrics are cumulative, with the names, descriptions, units and labels of `GET /metrics` (audit-events.md §6.1). Each metric keeps every label combination the configuration allows (its routes and applications times the fixed sets of outcome codes, status classes, reasons and record types), at least 2,000 and at most 1,000,000 per metric; past that bound, which takes about 5,000 routes, the OpenTelemetry SDK merges the excess into one series labelled `otel.metric.overflow=true`.
+Each export request times out after 10 s. Records wait in a queue of 8,192 for export; when it is full they are dropped, so a slow or unreachable collector never delays a request. A batch whose export fails (collector unreachable, wrong token) is dropped too, without a retry. Both are counted in `abalone_otlp_dropped_total`. At shutdown, exporting what is queued and a last metric collection takes at most 5 s, then the rest is lost (stdout keeps the complete audit record). Metrics are cumulative, with the names, descriptions, units and labels of `GET /metrics` (audit-events.md §6.1). Each metric keeps every label combination the configuration allows (its routes and applications times the fixed sets of outcome codes, status classes, reasons and record types), at least 2,000 and at most 1,000,000 per metric; past that bound, which takes about 5,000 routes, the OpenTelemetry SDK merges the excess into one series labelled `otel.metric.overflow=true`.
+
+#### `[telemetry.error_reporting]`
+
+Sends Abalone's internal errors (audit-events.md §8) to Sentry or GlitchTip. Off unless the table is present.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dsn_file` | | Secret. File holding the project's DSN, `https://<key>@<host>[:port][/<prefix>]/<project id>`. Surrounding whitespace is ignored. |
+
+The DSN must be `https://`, or `http://` to a loopback host; plain `http://` elsewhere only with `[development] allow_insecure = true`. The older form with a secret key (`<key>:<secret>@`) is refused. The server's certificate is checked against the Mozilla root set built into the binary, as for OTLP, so one from an internal CA is refused. `telemetry.deployment` becomes the event's environment.
+
+One request is sent per report, with a 10 s timeout and no retry. Up to 64 reports wait in a queue. A report that does not fit, or that the server does not accept, is dropped and counted in `abalone_error_reports_dropped_total`. Shutdown sends what is queued within the same 5 s as the OTLP export.
 
 ### 2.14 `[pages]`
 
@@ -383,6 +395,7 @@ Then, on a route, `request_limits = ["api-per-client", "reports-per-user"]`. Sta
 | `keys.private_key_file` | Signing keys |
 | `upstreams.tls_client_key_file` | mTLS client key |
 | `listeners.internal_tls_key_file` | Internal TLS server key |
+| `telemetry.error_reporting.dsn_file` | Sentry or GlitchTip DSN |
 
 ## 4. Validation rules (`abalone config validate`)
 
@@ -400,7 +413,7 @@ The configuration is refused if any of these holds:
 10. An application whose algorithm has no `active` key.
 11. Claim mapping errors: reserved or duplicate name, missing length limits, `const` value of the wrong type, `roles` source without `roles` map or without provider `groups_claim`.
 12. Worst-case assertion header line above `max_assertion_bytes` (identity-jwt.md §9), with the computed size in the message.
-13. Secret files (every key of §3, `upstreams.tls_client_key_file` included) with a relative path, missing, unreadable, not a regular file, world-readable, group- or world-writable, empty, over 1 MiB, or with the wrong length (§1). Trusted files (CA, certificate and stylesheet files, §1) with a relative path, missing, unreadable, not a regular file, group- or world-writable, empty or over 1 MiB. Rule 13 also rejects identical decoded key bytes across session encryption (current or previous), session ID derivation and log hashing, including when the files use different encodings. The two encryption slots may overlap during rotation.
+13. Secret files (every key of §3, `upstreams.tls_client_key_file` included) with a relative path, missing, unreadable, not a regular file, world-readable, group- or world-writable, empty, over 1 MiB, or with the wrong length (§1), and an error reporting DSN that breaks §2.13. Trusted files (CA, certificate and stylesheet files, §1) with a relative path, missing, unreadable, not a regular file, group- or world-writable, empty or over 1 MiB. Rule 13 also rejects identical decoded key bytes across session encryption (current or previous), session ID derivation and log hashing, including when the files use different encodings. The two encryption slots may overlap during rotation.
 14. `replicas_hint = 0`, a `memory` store with `replicas_hint > 1`; Redis URL outside `rediss://host[:port][/[decimal_database]]` or its development `redis://` equivalent (credentials, query and fragment forbidden); plaintext `redis://` without `[development] allow_insecure`.
 15. Invalid provider issuer URL, non-HTTPS scheme, credentials, query or fragment; `openid` missing from scopes; forbidden `extra_authorize_params`; `id_token_algorithms` spanning more than one key type (§2.7). With `--online`, also a provider whose discovery document cannot be fetched or would be refused by the gateway (endpoints.md §3.3) **(decision)**: the discovery URL refused (the issuer's host not in `endpoint_hosts`); no response (name resolution, an address that is not public without `allow_private_addresses`, connection, TLS, the 10 s timeout, a body over 256 KiB); a status other than 200 (redirects are not followed); not a discovery document; an `issuer` that is not exactly the configured one; `code_challenge_methods_supported` without `S256`; an endpoint that is not an HTTPS URL, carries credentials or a fragment, is on a host outside `endpoint_hosts` or on a port that is neither the issuer's nor in `endpoint_ports` (every such endpoint is reported, not only the first).
 16. `allow_email_domains` on a provider whose discovery does not list `email_verified` among `claims_supported` (checked only with `--online`).

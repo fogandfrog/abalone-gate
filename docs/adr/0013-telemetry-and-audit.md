@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-10
 - Amended 2026-12-11: only 403 decisions are audited; 401, 400, 404 and 429 responses go to metrics and operational logs, to keep the audit stream about identified principals and bounded against attacker-driven volume (contract deviation 5). The content rules apply to every sink, spans and metric labels included; spans have a fixed schema without query or raw target; dependency logs are capped at `info`; readiness does not depend on the session store.
+- Amended 2026-12-28: internal errors (panics and failed internal checks) are typed records too, counted and logged, and optionally reported to Sentry or GlitchTip (configuration.md §2.13, audit-events.md §8).
 
 ## Context
 
@@ -20,11 +21,12 @@ A security gateway's records must leave the machine: an attacker who compromises
 - JSON on stdout, always on. This is the authoritative audit record: it does not depend on a collector being up, and the cluster's log pipeline ships it.
 - OTLP export of traces, logs and metrics, using the official OpenTelemetry Rust crates. Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 - Prometheus metrics on the internal listener.
+- Internal errors to Sentry or GlitchTip, off unless `[telemetry.error_reporting]` is set. The DSN is a secret, so it comes from a file like every other one, not from `SENTRY_DSN`.
 - Export uses a bounded queue. When it is full, events are dropped and counted; a slow collector never slows or blocks requests. Stdout remains complete.
 
 ### Content rules
 
-These apply to every sink: audit events, operational logs, spans and their attributes, metric labels, OTLP export, error messages.
+These apply to every sink: audit events, operational logs, spans and their attributes, metric labels, OTLP export, error reports, error messages.
 
 - Never logged: cookies, session identifiers, JWTs, provider tokens, authorization codes, PKCE verifiers, request bodies, query strings.
 - Users are identified by provider issuer and subject. Email addresses are not logged unless configured.
@@ -39,4 +41,6 @@ These apply to every sink: audit events, operational logs, spans and their attri
 ## Alternatives considered
 
 - **OTLP only.** Rejected as the audit record: events are lost when the collector is down.
+- **The `sentry` crate.** Rejected: it sends panic messages by default, and a formatted message can hold request data. Abalone writes the one event type it needs, over the HTTP client OTLP already uses.
+- **Internal errors over OTLP only.** They are exported there as `error` logs, but no OTLP path into GlitchTip that groups them as issues was found.
 - **Logging request metadata freely and redacting afterwards.** Rejected: redaction misses things; typed events cannot contain them.

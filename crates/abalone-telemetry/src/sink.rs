@@ -19,6 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
 
+use crate::errors::{InternalError, Reporter, Throttle};
 use crate::metrics::Metrics;
 use crate::render::{SinkContext, envelope_fields, event_fields, json_line};
 use crate::time::rfc3339_millis;
@@ -127,6 +128,8 @@ pub enum LogValue {
     /// A configuration identifier, or an address Abalone bound or resolved for a
     /// configured upstream; never request data.
     Config(String),
+    /// A value Abalone made itself: a request ID or a source file; never request data.
+    Own(String),
     U64(u64),
     Bool(bool),
 }
@@ -135,7 +138,7 @@ impl LogValue {
     fn json(&self) -> Value {
         match self {
             Self::Str(s) => Value::from(*s),
-            Self::Config(s) => Value::from(s.as_str()),
+            Self::Config(s) | Self::Own(s) => Value::from(s.as_str()),
             Self::U64(n) => Value::from(*n),
             Self::Bool(b) => Value::from(*b),
         }
@@ -208,6 +211,8 @@ pub struct Telemetry {
     level: Level,
     throttle: Mutex<HashMap<&'static str, (Instant, u64)>>,
     exporter: Option<Box<dyn Exporter>>,
+    error_throttle: Throttle,
+    reporter: Option<Reporter>,
 }
 
 impl std::fmt::Debug for Telemetry {
@@ -238,6 +243,40 @@ impl Telemetry {
             level,
             throttle: Mutex::new(HashMap::new()),
             exporter,
+            error_throttle: Throttle::default(),
+            reporter: None,
+        }
+    }
+
+    /// Also sends internal errors to Sentry or GlitchTip.
+    #[must_use]
+    pub fn with_reporter(mut self, reporter: Reporter) -> Self {
+        self.metrics.set_reports_dropped(reporter.dropped());
+        self.reporter = Some(reporter);
+        self
+    }
+
+    /// An internal error: always counted; logged and reported once a minute per source
+    /// position, with how many were held back since. Runs in the panic hook: no locks held
+    /// across it, no waiting.
+    pub fn internal_error(&self, e: &InternalError) {
+        self.metrics.internal_error(e.code);
+        let Some(suppressed) = self.error_throttle.due(e, Instant::now()) else {
+            return;
+        };
+        let mut fields = vec![
+            ("code", LogValue::Str(e.code)),
+            ("detail", LogValue::Str(e.message)),
+            ("file", LogValue::Own(e.file.clone())),
+            ("line", LogValue::U64(e.line.into())),
+            ("suppressed", LogValue::U64(suppressed)),
+        ];
+        if let Some(id) = &e.request_id {
+            fields.push(("request_id", LogValue::Own(id.clone())));
+        }
+        self.log(Level::Error, "internal error", &fields);
+        if let Some(r) = &self.reporter {
+            r.report(e, suppressed);
         }
     }
 
@@ -324,11 +363,19 @@ impl Telemetry {
         self.metrics.sync_sources();
     }
 
-    /// Flushes the exporter, for at most `limit`.
+    /// Flushes the exporter and the error reporter, for at most `limit`.
     pub async fn shutdown(&self, limit: Duration) {
-        if let Some(x) = &self.exporter {
-            let _ = tokio::time::timeout(limit, x.shutdown()).await;
-        }
+        let export = async {
+            if let Some(x) = &self.exporter {
+                let _ = tokio::time::timeout(limit, x.shutdown()).await;
+            }
+        };
+        let reports = async {
+            if let Some(r) = &self.reporter {
+                let _ = tokio::time::timeout(limit, r.flush()).await;
+            }
+        };
+        tokio::join!(export, reports);
     }
 }
 

@@ -1258,6 +1258,22 @@ fn rule_13_secret_files() {
     );
     assert!(at.contains(&"session_store.redis_password_file"), "{at:?}");
     assert!(at.contains(&"listeners.internal_tls_key_file"), "{at:?}");
+    // The error reporting DSN is a secret file, and must parse; nothing quotes it.
+    let base = text(&a, &b, &c);
+    let reporting = |f: &str| format!("{base}\n[telemetry.error_reporting]\ndsn_file = \"{f}\"\n");
+    let dsn = write("dsn", b"https://abc@errors.example.com/7\n", 0o400);
+    assert!(rule13(&reporting(&dsn)).is_empty());
+    let bad = write("dsn-bad", b"https://hunter2@errors.example.com", 0o400);
+    let open = write("dsn-open", b"https://abc@errors.example.com/7", 0o444);
+    for f in [bad.as_str(), &open, "/nonexistent/dsn", "relative/dsn"] {
+        let c = config::parse(&reporting(f)).unwrap();
+        let report: String = check(&c, opts).errors().map(|i| format!("{i}\n")).collect();
+        assert!(
+            report.contains("(rule 13) telemetry.error_reporting.dsn_file"),
+            "{report}"
+        );
+        assert!(!report.contains("hunter2"), "{report}");
+    }
     // Trusted files (configuration.md §1): a CA file writable by others is refused even
     // though it is no secret; world-readable is fine.
     let ca_ok = write("ca-ok.pem", b"pem", 0o644);

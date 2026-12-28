@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::net::IpAddr;
+use std::panic::Location;
 use std::time::Duration;
 
 use abalone_core::units::Id;
@@ -287,6 +288,17 @@ pub trait Observer: Send + Sync + 'static {
     /// rule 8). Called once per request that failed for it.
     fn upstream_address_refused(&self, upstream: &Id, address: IpAddr) {
         let _ = (upstream, address);
+    }
+
+    /// A request failed closed (500) on a check that should always hold: a bug in Abalone.
+    /// `code` is from a fixed set (audit-events.md §8), `at` the check's source position.
+    fn internal_error(
+        &self,
+        request_id: Option<&RequestId>,
+        code: &'static str,
+        at: &'static Location<'static>,
+    ) {
+        let _ = (request_id, code, at);
     }
 
     /// The `traceparent` forwarded upstream (routing.md §6.2 step 7). The default starts a

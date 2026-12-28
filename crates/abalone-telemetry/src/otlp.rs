@@ -4,7 +4,8 @@
 //! `OTEL_METRIC_EXPORT_INTERVAL` are read by the OpenTelemetry crates.
 //!
 //! Records go through one bounded queue to a single task on the Tokio runtime that
-//! batches and exports them. When the queue is full the record is dropped and counted
+//! batches and exports them. A record is dropped and counted when the queue is full or its
+//! export fails
 //! (`abalone_otlp_dropped_total`): a slow collector never slows a request. Stdout stays
 //! the complete audit record.
 //!
@@ -59,6 +60,23 @@ const FLUSH_EVERY: Duration = Duration::from_secs(2);
 /// Per export request.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Records dropped: the queue was full, or the export failed.
+#[derive(Debug, Default)]
+struct Dropped {
+    /// Since the last [`Exporter::take_dropped`] (the Prometheus counter).
+    recent: AtomicU64,
+    /// Since start (observed by the OTLP counter).
+    total: AtomicU64,
+}
+
+impl Dropped {
+    fn add(&self, n: usize) {
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        self.recent.fetch_add(n, Ordering::Relaxed);
+        self.total.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
 enum Item {
     Span(Box<SpanData>),
     Log(Box<SdkLogRecord>),
@@ -69,10 +87,7 @@ enum Item {
 pub struct Otlp {
     tx: mpsc::Sender<Item>,
     logger: SdkLogger,
-    /// Dropped since the last [`Exporter::take_dropped`] (the Prometheus counter).
-    dropped: AtomicU64,
-    /// Dropped since start (observed by the OTLP counter).
-    dropped_total: Arc<AtomicU64>,
+    dropped: Arc<Dropped>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     meters: SdkMeterProvider,
 }
@@ -108,6 +123,22 @@ impl<C: HttpClient + Clone + 'static> HttpClient for OnRuntime<C> {
             }
         })
     }
+}
+
+/// The client of every telemetry export: HTTP/1.1, server certificates checked against the
+/// Mozilla roots, [`EXPORT_TIMEOUT`] per request.
+pub(crate) fn https_client() -> Result<impl HttpClient + Clone + 'static, String> {
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(rustls::crypto::aws_lc_rs::default_provider())
+        .map_err(|e| format!("TLS: {e}"))?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Ok(opentelemetry_http::hyper::HyperClient::new(
+        https,
+        EXPORT_TIMEOUT,
+        None,
+    ))
 }
 
 impl std::fmt::Debug for Otlp {
@@ -235,19 +266,7 @@ impl Otlp {
     ) -> Result<Self, String> {
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| "OTLP export needs the Tokio runtime".to_owned())?;
-        let client = || -> Result<_, String> {
-            let https = hyper_rustls::HttpsConnectorBuilder::new()
-                .with_provider_and_webpki_roots(rustls::crypto::aws_lc_rs::default_provider())
-                .map_err(|e| format!("OTLP TLS: {e}"))?
-                .https_or_http()
-                .enable_http1()
-                .build();
-            Ok(opentelemetry_http::hyper::HyperClient::new(
-                https,
-                EXPORT_TIMEOUT,
-                None,
-            ))
-        };
+        let client = || https_client().map_err(|e| format!("OTLP: {e}"));
         let base = base.map(|b| b.trim_end_matches('/').to_owned());
         let mut spans = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
@@ -304,23 +323,22 @@ impl Otlp {
                     .ok()
             })
             .build();
-        let dropped_total = Arc::new(AtomicU64::new(0));
-        let total = Arc::clone(&dropped_total);
+        let dropped = Arc::new(Dropped::default());
+        let observed = Arc::clone(&dropped);
         meters
             .meter_with_scope(scope())
             .u64_observable_counter(otel::OTLP_DROPPED)
             .with_description(help::OTLP_DROPPED)
-            .with_callback(move |o| o.observe(total.load(Ordering::Relaxed), &[]))
+            .with_callback(move |o| o.observe(observed.total.load(Ordering::Relaxed), &[]))
             .build();
         let (tx, rx) = mpsc::channel(QUEUE);
-        let task = handle.spawn(run(rx, spans, logs));
+        let task = handle.spawn(run(rx, spans, logs, Arc::clone(&dropped)));
         // Only creates records; nothing is emitted through it.
         let provider = SdkLoggerProvider::builder().build();
         Ok(Self {
             tx,
             logger: provider.logger("abalone"),
-            dropped: AtomicU64::new(0),
-            dropped_total,
+            dropped,
             task: Mutex::new(Some(task)),
             meters,
         })
@@ -331,6 +349,7 @@ async fn run(
     mut rx: mpsc::Receiver<Item>,
     spans: opentelemetry_otlp::SpanExporter,
     logs: opentelemetry_otlp::LogExporter,
+    dropped: Arc<Dropped>,
 ) {
     let scope = scope();
     let mut span_buf: Vec<SpanData> = Vec::new();
@@ -354,14 +373,20 @@ async fn run(
         };
         if flush {
             if !span_buf.is_empty() {
-                // Export errors are the collector's problem; the batch is dropped.
-                let _ = spans.export(std::mem::take(&mut span_buf)).await;
+                // A batch the collector does not take is dropped, and counted.
+                let batch = std::mem::take(&mut span_buf);
+                let n = batch.len();
+                if spans.export(batch).await.is_err() {
+                    dropped.add(n);
+                }
             }
             if !log_buf.is_empty() {
                 let records = std::mem::take(&mut log_buf);
                 let refs: Vec<(&SdkLogRecord, &InstrumentationScope)> =
                     records.iter().map(|r| (r, &scope)).collect();
-                let _ = logs.export(LogBatch::new(&refs)).await;
+                if logs.export(LogBatch::new(&refs)).await.is_err() {
+                    dropped.add(records.len());
+                }
             }
         }
         if let Some(w) = waiter {
@@ -397,8 +422,7 @@ fn any_value(v: &Value) -> Option<AnyValue> {
 impl Otlp {
     fn push(&self, item: Item) {
         if self.tx.try_send(item).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            self.dropped_total.fetch_add(1, Ordering::Relaxed);
+            self.dropped.add(1);
         }
     }
 }
@@ -474,7 +498,7 @@ impl Exporter for Otlp {
         for (k, v) in fields {
             let v = match v {
                 LogValue::Str(s) => AnyValue::String((*s).into()),
-                LogValue::Config(s) => AnyValue::String(s.clone().into()),
+                LogValue::Config(s) | LogValue::Own(s) => AnyValue::String(s.clone().into()),
                 LogValue::U64(n) => i64::try_from(*n)
                     .map_or_else(|_| AnyValue::String(n.to_string().into()), AnyValue::Int),
                 LogValue::Bool(b) => AnyValue::Boolean(*b),
@@ -533,7 +557,7 @@ impl Exporter for Otlp {
     }
 
     fn take_dropped(&self) -> u64 {
-        self.dropped.swap(0, Ordering::Relaxed)
+        self.dropped.recent.swap(0, Ordering::Relaxed)
     }
 
     fn meter(&self) -> Option<Meter> {

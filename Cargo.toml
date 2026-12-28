@@ -52,7 +52,7 @@ abalone-telemetry = { path = "crates/abalone-telemetry" }
 abalone-verify = { path = "crates/abalone-verify" }
 
 # Runtime and HTTP
-tokio = { version = "=1.54.2", default-features = false }
+tokio = { version = "=1.55.0", default-features = false }
 hyper = { version = "=1.13.1", default-features = false }
 hyper-util = { version = "=0.1.22", default-features = false }
 http = "=1.6.0"
@@ -94,7 +94,7 @@ cookie = { version = "=0.18.3", default-features = false }
 thiserror = "=2.0.21"
 # `O_NONBLOCK` and `O_NOCTTY` for opening secret files (abalone-core secret.rs, wave C
 # review CX-F2-02); constants only. Already in the graph through tokio and others.
-libc = "=0.2.191"
+libc = "=0.2.192"
 
 # Telemetry
 tracing = "=0.1.45"

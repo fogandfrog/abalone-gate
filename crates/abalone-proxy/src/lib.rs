@@ -34,6 +34,7 @@ mod upgrade;
 mod upstream;
 mod watchdog;
 
+pub use handler::current_request;
 pub use observe::{NullObserver, Observer};
 pub use server::{BuildError, CLOSE_WAIT, INTERNAL_MAX_CONNECTIONS, Proxy};
 pub use upgrade::websocket_accept;

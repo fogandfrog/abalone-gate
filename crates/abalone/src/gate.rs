@@ -3,6 +3,7 @@
 //! reaches on its own (routing.md §5.2–§5.3, endpoints.md §4).
 
 use std::collections::HashSet;
+use std::panic::Location;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -18,12 +19,13 @@ use abalone_core::units::Id;
 use abalone_jwt::{Issuer, JwtError, TokenIssuer};
 use abalone_oidc::endpoints::{AuthService, Handled};
 use abalone_oidc::{HttpClient, cookies};
+use abalone_proxy::observe::RequestId;
 use abalone_proxy::{
     Admission, AssertionHeader, Gate, ProxyError, RecheckToken, RequestHold, SessionLimitKey,
     plain_response,
 };
 use abalone_session::{Backend, ExpiryKind, SessionId, Sessions, SidMapRecord, StoreError};
-use abalone_telemetry::{Envelope, Event, SessionKind, Telemetry};
+use abalone_telemetry::{Envelope, Event, InternalError, SessionKind, Telemetry};
 use aws_lc_rs::hmac;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Response, StatusCode, header};
@@ -132,6 +134,33 @@ impl<B: Backend, C: HttpClient> Shared<B, C> {
             return r;
         }
         api_error(code)
+    }
+
+    /// The answer to a request that failed on a check that should always hold: a bug,
+    /// reported with the caller's source position (audit-events.md §8).
+    #[track_caller]
+    fn internal(
+        &self,
+        code: &'static str,
+        meta: &RequestMeta,
+        head: &http::request::Parts,
+    ) -> Response<Bytes> {
+        self.internal_error(code, head);
+        self.respond(PageCode::Error, meta, &head.headers)
+    }
+
+    #[track_caller]
+    fn internal_error(&self, code: &'static str, head: &http::request::Parts) {
+        let id = head.extensions.get::<RequestId>().map(RequestId::hex);
+        self.telemetry
+            .internal_error(&InternalError::new(code, Location::caller(), id));
+    }
+
+    /// Reports an [`AuthService`] answer of 500: it could not build its response.
+    pub fn check_handled(&self, h: &Handled, head: &http::request::Parts) {
+        if h.response.status() == StatusCode::INTERNAL_SERVER_ERROR {
+            self.internal_error("auth.response", head);
+        }
     }
 
     /// Counts a request against the limits of its route with these `keys`.
@@ -334,7 +363,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
         let s = &*self.0;
         let now = UnixTime::now();
         let Some(r) = s.core.route(route) else {
-            return Admission::Respond(s.respond(PageCode::Error, meta, &head.headers));
+            return Admission::Respond(s.internal("gate.route_missing", meta, head));
         };
         // Request limits, from the narrowest key to the broadest (ADR 0016). A refusal
         // further down drops `slots` with everything taken so far.
@@ -449,7 +478,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                 ..
             } => {
                 let (SessionState::Valid(view), Some(origin_id)) = (&state, origin_id) else {
-                    return respond(s.respond(PageCode::Error, meta, &head.headers));
+                    return respond(s.internal("gate.session_state", meta, head));
                 };
                 let caller = |key| match key {
                     LimitKey::User => Caller::from(&view.principal.sub),
@@ -471,7 +500,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                     .iter()
                     .find(|a| a.id == app_id)
                 else {
-                    return respond(s.respond(PageCode::Error, meta, &head.headers));
+                    return respond(s.internal("gate.application_missing", meta, head));
                 };
                 let assertion = match s.issuer.issue(app, view, now) {
                     Ok(a) => a,
@@ -487,7 +516,13 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                                 reason,
                             },
                         );
-                        return respond(s.respond(PageCode::Error, meta, &head.headers));
+                        return respond(match e {
+                            // The user's claims are too large: nothing is broken.
+                            JwtError::Oversize | JwtError::ClaimRejected(_) => {
+                                s.respond(PageCode::Error, meta, &head.headers)
+                            }
+                            _ => s.internal("gate.assertion_signing", meta, head),
+                        });
                     }
                 };
                 if assertion.iat == now {
@@ -504,7 +539,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                 }
                 s.record_sid(&assertion.sid, &app.audience, view, now).await;
                 let Ok(value) = HeaderValue::from_str(&assertion.compact) else {
-                    return respond(s.respond(PageCode::Error, meta, &head.headers));
+                    return respond(s.internal("gate.assertion_header", meta, head));
                 };
                 let token = Recheck {
                     origin_id,
@@ -546,6 +581,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                         if h.response.status() == StatusCode::TOO_MANY_REQUESTS {
                             s.telemetry.metrics().login_rate_limited();
                         }
+                        s.check_handled(&h, head);
                         s.emit_handled(&env, &h);
                         respond(h.response)
                     }
@@ -590,7 +626,7 @@ impl<B: Backend, C: HttpClient> Gate for AbaloneGate<B, C> {
                 respond(json(StatusCode::FORBIDDEN, "service_worker_refused"))
             }
             Decision::Unavailable => respond(s.respond(PageCode::Unavailable, meta, &head.headers)),
-            Decision::Internal => respond(s.respond(PageCode::Error, meta, &head.headers)),
+            Decision::Internal => respond(s.internal("gate.decision", meta, head)),
         }
     }
 

@@ -4,8 +4,12 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use abalone_core::dsn::Dsn;
 use abalone_core::validate::{ValidationOptions, origin_host, validate_with};
-use abalone_telemetry::{Exporter, Level, LineWriter, LogValue, SinkContext, Stdout, Telemetry};
+use abalone_telemetry::{
+    Exporter, Level, LineWriter, LogValue, Reporter, SinkContext, Stdout, Telemetry,
+    install_panic_hook,
+};
 use tokio::net::TcpListener;
 
 use crate::app::{self, announce};
@@ -121,8 +125,18 @@ pub async fn run(path: &Path) -> Result<(), String> {
         {
             t = telemetry(c, &secrets, None, Box::new(Stdout), Some(Box::new(x)));
         }
+        if let Some(e) = &c.telemetry.error_reporting {
+            let dsn = Dsn::read(&e.dsn_file.0, c.development.allow_insecure).map_err(|m| {
+                let path = e.dsn_file.0.display();
+                format!("telemetry.error_reporting.dsn_file ({path}): {m}")
+            })?;
+            t = t.with_reporter(Reporter::new(&dsn, &c.telemetry.deployment)?);
+        }
         Arc::new(t)
     };
+    install_panic_hook(&telemetry, || {
+        abalone_proxy::current_request().map(|r| r.hex())
+    });
     let backend = load::backend(c)?;
     let public_addr = c.listeners.public;
     let internal_addr = c.listeners.internal;

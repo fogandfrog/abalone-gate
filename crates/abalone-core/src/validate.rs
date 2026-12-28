@@ -387,6 +387,16 @@ fn rule_13_secret_files(c: &Config, r: &mut Report) {
             r.err(13, at, format!("{}: {e}", path.display()));
         }
     }
+    if let Some(e) = &c.telemetry.error_reporting {
+        let path = &e.dsn_file.0;
+        if let Err(e) = crate::dsn::Dsn::read(path, c.development.allow_insecure) {
+            r.err(
+                13,
+                "telemetry.error_reporting.dsn_file",
+                format!("{}: {e}", path.display()),
+            );
+        }
+    }
     for (at, path) in trusted_files(c) {
         if let Err(e) = crate::secret::read_trusted_file(path) {
             r.err(13, at, format!("{}: {e}", path.display()));
@@ -1903,6 +1913,12 @@ fn secret_paths_absolute(c: &Config, r: &mut Report) {
         if let Some(f) = &u.tls_client_key_file {
             paths.push((format!("upstreams[{}].tls_client_key_file", u.id), &f.0));
         }
+    }
+    if let Some(e) = &c.telemetry.error_reporting {
+        paths.push((
+            "telemetry.error_reporting.dsn_file".to_owned(),
+            &e.dsn_file.0,
+        ));
     }
     for (at, p) in paths {
         if !p.is_absolute() {

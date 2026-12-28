@@ -304,3 +304,39 @@ async fn route_unstable_names_the_selected_route() {
         0
     );
 }
+
+/// A check that should always hold failed: 500, reported once with its code, its source
+/// position and the request (audit-events.md §8). A refused request reports nothing.
+#[tokio::test]
+async fn internal_errors_are_reported_with_the_request() {
+    let env = Env::default().await;
+    let (status, _) = env.get_text("public.example.com", "/denied", &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(env.observer.internal.lock().unwrap().is_empty());
+    let (status, _) = env
+        .get_text("public.example.com", "/misplaced-assertion", &[])
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let s = &summaries(&env, 2).await[1];
+    assert_eq!(s.outcome, Outcome::Internal);
+    assert!(s.request_id.is_some());
+    let errors = env.observer.internal.lock().unwrap().clone();
+    let [(id, code, file)] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(*id, s.request_id);
+    assert_eq!(*code, "proxy.assertion_misplaced");
+    assert!(file.ends_with("handler.rs"), "{file}");
+}
+
+/// The panic hook finds the request of the task that panicked.
+#[tokio::test]
+async fn the_current_request_is_known_while_it_is_handled() {
+    let env = Env::default().await;
+    let (_, id) = env
+        .get_text("public.example.com", "/current-request", &[])
+        .await;
+    let s = &summaries(&env, 1).await[0];
+    assert_eq!(id, s.request_id.unwrap().hex());
+    assert!(abalone_proxy::current_request().is_none());
+}

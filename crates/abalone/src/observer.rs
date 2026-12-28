@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use abalone_core::units::Id;
 use abalone_proxy::Observer;
 use abalone_proxy::observe::{LongLivedKind, LongLivedSummary, RequestId, RequestSummary};
-use abalone_telemetry::{Level, LogValue, SpanRecord, Telemetry, span_id_for};
+use abalone_telemetry::{InternalError, Level, LogValue, SpanRecord, Telemetry, span_id_for};
 use http::HeaderValue;
 
 /// The refused address of an upstream is logged at most this often, as `store.unavailable`
@@ -123,6 +124,19 @@ impl Observer for TelemetryObserver {
                 ("suppressed", LogValue::U64(suppressed)),
             ],
         );
+    }
+
+    fn internal_error(
+        &self,
+        request_id: Option<&RequestId>,
+        code: &'static str,
+        at: &'static Location<'static>,
+    ) {
+        self.telemetry.internal_error(&InternalError::new(
+            code,
+            at,
+            request_id.map(RequestId::hex),
+        ));
     }
 
     fn traceparent(&self, request_id: &RequestId) -> Option<HeaderValue> {

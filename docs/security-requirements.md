@@ -118,6 +118,7 @@ Properties Abalone relies on from the load balancer or tunnel in front of it, ve
 - No credential (cookie, session identifier, token, code, verifier, `state`, `nonce`) and no query string appears in stdout, OTLP logs, OTLP spans, metric labels or error messages, checked by a canary test run at `ABALONE_LOG=trace` with OTLP export to a test collector [T61, H9].
 - Metric label values come only from configuration and fixed sets. Each OTLP metric stream's cardinality limit covers every combination the configuration allows (above the SDK default of 2,000), so a configuration with more combinations exports each as itself and matches `/metrics`, with no `otel.metric.overflow` series.
 - A collector that is slow or refuses connections never delays recording (records over the queue are dropped and counted), and shutdown spends at most its 5 s bound on export.
+- Internal errors: a panic or a failed internal check is counted, logged at `error` and reported once per source position and minute, with the request ID. A formatted panic message never reaches the log or the report, checked with a canary. A refused or unreachable error server loses only the reports, counted [T61].
 - Every CLI action emits an audit event: `keys status` (`admin.keys_status`) and `explain` (`admin.request_explained`) included [T58, RF-03].
 
 ### Nested Abalone (when ADR 0010 is decided)

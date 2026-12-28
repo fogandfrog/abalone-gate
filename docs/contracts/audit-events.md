@@ -70,7 +70,7 @@ Rules:
 
 ## 4. Forbidden content
 
-These rules apply to **every sink** Abalone writes to: audit events, operational logs, trace spans and their attributes, metric labels, OTLP export and error messages **(decision)**. Spans use a fixed schema: method, route id, upstream id, response status, and the canonical path only for requests that matched a route; never the query, the raw target, `url.full`, `url.query`, header values or `user_agent.original`. Metric label values come only from configuration and fixed sets. Dependency crates are capped at `info` level (configuration.md §2.13).
+These rules apply to **every sink** Abalone writes to: audit events, operational logs, trace spans and their attributes, metric labels, OTLP export, error reports (§8) and error messages **(decision)**. Spans use a fixed schema: method, route id, upstream id, response status, and the canonical path only for requests that matched a route; never the query, the raw target, `url.full`, `url.query`, header values or `user_agent.original`. Metric label values come only from configuration and fixed sets. Dependency crates are capped at `info` level (configuration.md §2.13).
 
 No event, log line, span or label ever contains:
 
@@ -149,3 +149,29 @@ Requests on the internal listeners (endpoints.md §6) produce no summary.
 `request_timeout`, `stream_max_duration`, re-checks and shutdown end a response whether or not the client reads it: a response that cannot be sent (HTTP/1.1 socket buffers full, HTTP/2 stream window at zero) is ended when its limit falls due, HTTP/1.1 by closing the connection, HTTP/2 by resetting the stream (`RST_STREAM` `CANCEL`). Its completion is then the limit's (`timeout`, `recheck`, `shutdown`), not `client_abort` (Codex reviews CX-F2-01, CX-FN-02). This includes a response whose last frame the upstream has already sent but HTTP/2 holds for want of the client's window: the response is not complete until that frame is accepted, so its summary waits for it, and a limit that falls due first resets the stream and is the completion reported, never `complete` as well (Codex review CX-F3-02) **(decision)**. `response_bytes` counts that frame all the same. The request body ends with the response, also when the upstream answered early and is not reading it (configuration.md §2.11 `request_timeout`, Codex review CX-F3-01).
 
 Metrics derived from summaries: `abalone_requests_total{route, outcome, status_class}`, `abalone_request_duration_seconds{route}` (observes `head_duration`, so long-lived responses do not distort it), and `abalone_route_unstable_total{route}` for the `route_unstable` outcome. Every label value is a configuration id, `none` or a code from the tables above. The request span runs from the request head to the end of the request.
+
+## 8. Internal errors
+
+An internal error is a bug in Abalone: a panic, or a request that failed closed with 500 on a check that should always hold. Expected failures are not internal errors: refusals, provider timeouts, Redis outages, and assertions refused because the user's claims are too large.
+
+Each one is counted in `abalone_internal_errors_total{code}`. Each source position is also logged at level `error`, and reported when `[telemetry.error_reporting]` is set (configuration.md §2.13), at most once per 60 s; `suppressed` says how many were held back since the last one.
+
+| Log field | Value |
+|---|---|
+| `message` | `internal error` |
+| `code` | From the fixed set below |
+| `detail` | A compile-time text. For a panic, its message if that is a literal; a formatted message can hold request data and is withheld |
+| `file`, `line` | Source position |
+| `suppressed` | Held back since the last one |
+| `request_id` | The request, if known. A panic after the response head, or on an internal listener, has none |
+
+| Codes | Where |
+|---|---|
+| `panic` | Anywhere in the process |
+| `proxy.request_id`, `proxy.route_missing`, `proxy.upstream_missing`, `proxy.assertion_misplaced`, `proxy.upgrade_counter`, `proxy.authority`, `proxy.upstream_uri`, `proxy.via_header`, `proxy.response_header` | Forwarding |
+| `gate.route_missing`, `gate.session_state`, `gate.application_missing`, `gate.assertion_signing`, `gate.assertion_header`, `gate.decision` | Deciding a request |
+| `auth.response` | Abalone's own login and logout endpoints |
+
+Release builds do not print Rust's own panic message on stderr while the gateway runs, for the same reason that formatted messages are withheld; debug builds still do.
+
+A report to Sentry or GlitchTip is one error event with the fields above, the release (`abalone@<version>`), the time and the environment (`telemetry.deployment`). It carries no user, session, client address, host, path or replica name. Panics are grouped by source position, the rest by code.

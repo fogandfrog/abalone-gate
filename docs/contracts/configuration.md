@@ -9,7 +9,7 @@ One TOML file (TOML 1.0), path given by `--config` or `ABALONE_CONFIG`. ADR 0003
 - **Trusted files are not writable by others.** The configuration file and every CA, certificate, stylesheet and logo file (`listeners.internal_tls_cert_file`, `session_store.redis_ca_file`, `lookup.client_ca_file`, `upstreams.tls_ca_file`, `upstreams.tls_client_cert_file`, `pages.stylesheet_file`, `pages.logo_file`) hold no secret but decide policy and whom Abalone trusts, so they get the same checks as secret files except that world-readable is allowed: absolute path (the configuration file's path is resolved against the working directory), a regular file opened non-blocking, not group- or world-writable (mode bits `0o022`) **(decision)**, not empty, at most 1 MiB. A writable `client_ca_file`, for example, would let a local principal mint client certificates for the lookup API before the next restart. ConfigMap volumes with `defaultMode: 0444` or `0644` pass.
 - Durations are strings with a unit: `"30s"`, `"5m"`, `"2h"`, `"7d"`. Sizes are strings with an IEC unit: `"7680B"`, `"8KiB"`, `"1MiB"` (`B`, `KiB`, `MiB`, `GiB`, powers of 1024). SI units (`KB`, `MB`) and bare numbers are refused **(decision)**.
 - Identifiers (`id` fields) match `^[a-z][a-z0-9-]{0,62}$` and are unique within their table.
-- Environment variables are not interpolated into the file **(decision)**. The only environment variables Abalone reads are `ABALONE_CONFIG`, `ABALONE_LOG` (level override) and the standard `OTEL_*` variables (ADR 0013).
+- Environment variables are not interpolated into the file **(decision)**. The only environment variables Abalone reads are `ABALONE_CONFIG` (path of this file), `ABALONE_LOG` (overrides `telemetry.log_level`), `ABALONE_OPERATOR` (who runs a CLI command, for its audit event), `HOSTNAME` (the replica name in audit events) and the standard `OTEL_*` variables (§2.13, ADR 0013).
 - The process refuses to start on any validation error (§4) and prints every error, not only the first.
 
 ## 2. Schema
@@ -73,15 +73,16 @@ Defaults are shown; keys without a default are required.
 
 ### 2.6 `[secrets]`
 
-All required. Each file holds exactly 32 random bytes, raw or base64 (standard alphabet, padded); anything else is refused.
+All required, except `session_encryption_key_previous_file`. Each file holds exactly 32 random bytes, raw or base64 (standard alphabet, padded); anything else is refused.
 
 | Key | Used for |
 |---|---|
 | `session_encryption_key_file` | AES-256-GCM encryption of stored session data (ADR 0005). |
+| `session_encryption_key_previous_file` | Optional, during rotation: the key being replaced. New data is written with the current key; both are tried for reading. |
 | `sid_key_file` | Per-application `sid` derivation (identity-jwt.md §5). |
 | `log_hash_key_file` | Keyed hash of session digests in logs (audit-events.md §2). |
 
-Each may name a second, previous key with `*_previous_file`, for rotation: the current key is used for writing; both are tried for reading (encryption key only; `sid` and log-hash keys have no previous key because they only produce values).
+`sid_key_file` and `log_hash_key_file` have no previous key, because they only produce values.
 
 **Subkeys (decision).** No key is used for two purposes. From `session_encryption_key`, Abalone derives purpose-specific keys with HKDF-SHA256 (RFC 5869), empty salt, `info` = the label below:
 
@@ -100,13 +101,13 @@ Rotating `session_encryption_key` therefore changes the index key too: during ro
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | identifier | | |
+| `id` | identifier | | Named by routes; part of the redirect URI below. |
 | `kind` | string | `"generic"` | `"generic"` or `"google"`. `google` switches on Google's known deviations: domain policy through `hd` only, no `max_auth_age` (Google does not honour `prompt=login` or `max_age`), no `end_session`, no groups (ADR 0011). |
 | `issuer` | string | | Exact HTTPS OIDC issuer with a host, optional port and optional tenant path. Credentials, query strings and fragments are forbidden. Discovery is fetched only from `<issuer>/.well-known/openid-configuration`, over HTTPS. |
 | `endpoint_hosts` | array of hostnames | | Hosts the provider's discovered endpoints (`authorization_endpoint`, `token_endpoint`, `jwks_uri`, `userinfo_endpoint`, `end_session_endpoint`) may use. Required. At runtime, a discovery document naming an endpoint on any other host is refused (provider unavailable). `config validate --online` prints the hosts discovery actually uses, the discovery URL's own included, and the listed hosts it does not use, to pin them (§4). For Google: `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `openidconnect.googleapis.com`. |
 | `endpoint_ports` | array of ports | `[]` | Ports the discovered endpoints may use besides the issuer's own (443 for `https://host`, or the port in `issuer`). At runtime, an endpoint on any other port of an allowed host is refused (provider unavailable): a discovery document cannot send the token request, which carries the client secret, to another service on that host. |
 | `allow_private_addresses` | bool | `false` | Allow provider endpoints that resolve to private, loopback or link-local addresses (an in-cluster provider). Off: such addresses are refused (endpoints.md §3.3). |
-| `client_id` | string | | |
+| `client_id` | string | | OAuth client ID registered at the provider. |
 | `client_secret_file` | path | | Secret. Client authentication `client_secret_basic` **(decision)**. |
 | `scopes` | array | `["openid", "email", "profile"]` | Must include `openid`. |
 | `id_token_algorithms` | array | | Required, no default **(decision)**: the operator states the provider's algorithm (Logto: `["ES384"]`; Google: `["RS256"]`). Allowed values: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`. `none` and `HS*` refused. All values of one provider must use one key type (RSA: `RS*` and `PS*`; EC: `ES*`; OKP: `EdDSA`): each provider's tokens are verified with one `jsonwebtoken` validation holding exactly these algorithms, and that library refuses a validation spanning key types (rule 15). |
@@ -137,7 +138,7 @@ One per JWT audience.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | identifier | | |
+| `id` | identifier | | Named by routes. |
 | `audience` | string | | JWT `aud`. Absolute URI, recommended `https://<primary host>`. Unique. |
 | `logout_redirect_uri` | string | none | Default absolute HTTPS destination after logout from this application. Also accepted as a token destination. |
 | `logout_redirect_uris` | array of strings | `[]` | Additional exact HTTPS destinations for browser [logout tokens](../logout.md). Same-origin paths need no entry. |
@@ -145,8 +146,9 @@ One per JWT audience.
 | `algorithm` | string or array of strings | `"EdDSA"` | Choose `"EdDSA"`, `"ES384"` or `"ML-DSA-65"`. JWT requires a scalar and rejects even a one-element array. With explicit `format = "jws"`, a nonempty array requires every listed signature exactly once. Order is immaterial. No duplicates or unknown names. Provision an active key for each algorithm. See [assertion profiles](identity-jwt.md#general-jws-json). |
 | `token_lifetime` | duration | `"60s"` | 30s–300s. |
 | `max_assertion_bytes` | size | `"7680B"` | Size budget for the whole `Abalone-Assertion: <token>` header line, 1KiB–16KiB (identity-jwt.md §9). The ceiling keeps every token Abalone can issue within what verifiers accept (16 KiB, identity-jwt.md §10) **(decision)**; header lines above it also exceed most upstream servers' default header limits. |
-| `accept_nested` | bool | `false` | Whether this application allows tokens carrying `chain` (only meaningful when Abalone itself is nested). |
+| `accept_nested` | bool | `false` | Whether this application allows tokens carrying `chain` (only meaningful when Abalone itself is nested). Nested mode is not available yet (§2.16): for now it only reserves room for `chain` in the size budget. |
 | `lookup` | table | disabled | §2.9.2. |
+| `claims` | array of tables | `[]` | Extra claims in the token (§2.9.1). |
 | `roles` | table | `{}` | Group → role map for the `roles` claim source, e.g. `{ "wiki-editors" = "editor" }`. |
 
 #### 2.9.1 `[[applications.claims]]`
@@ -159,8 +161,8 @@ One per JWT audience.
 | `type` | string | | `string`, `bool`, `integer`, `string_array`. |
 | `max_length` | integer | | Required for `string`. |
 | `max_items`, `max_item_length` | integer | | Required for `string_array`. |
-| `required` | bool | `false` | |
-| `on_oversize` | string | `"omit"` | `"omit"` or `"reject"`. |
+| `required` | bool | `false` | A user without a value for this claim is refused (403). |
+| `on_oversize` | string | `"omit"` | A value over its limits: `"omit"` leaves the claim out (403 if it is `required`), `"reject"` fails the request with 500. |
 
 #### 2.9.2 `[applications.lookup]`
 
@@ -178,20 +180,20 @@ One per JWT audience.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | identifier | | |
+| `id` | identifier | | Named by routes. |
 | `url` | string | | `https://`, host and optional port only, no path, query, fragment or credentials. Plain `http://` requires `allow_plaintext = true`, or `[development] allow_insecure = true`, which release builds refuse. |
 | `allow_plaintext` | bool | `false` | Accepts an `http://` `url` for this upstream only, for an application on the same machine (ADR 0002). Only `public` and `upstream-auth` routes may use such an upstream, and no TLS setting may be set on it (§4 rule 8). Abalone connects to private addresses only: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` except the cloud metadata addresses `fd00:ec2::/32` and `fd20:ce::254`. It checks the resolved addresses of every new connection, WebSocket ones included, and dials only addresses it checked; other addresses in a mixed DNS answer are skipped. If none is left, the request fails like any other failed connection (502), and an operational log line (`warn`) names the upstream and the refused address, at most every 10 s per upstream. **Abalone cannot check that the traffic stays on one machine: that is the operator's responsibility, and HTTPS remains required between machines** (deployment.md §10). |
 | `tls_ca_file` | path | system roots refused **(decision)** | Required for `https://`: upstream certificates are verified against this CA only. |
-| `tls_server_name` | string | host of `url` | |
+| `tls_server_name` | string | host of `url` | Name sent in the TLS handshake and checked against the upstream's certificate. |
 | `trust_domain` | identifier | the upstream's `id` | Upstreams sharing a value are declared one trust domain: they may share a host and an application (§4 rules 18–19). |
 | `path_semantics` | string | `"lax"` | `"lax"` or `"strict"`. `strict` asserts the upstream matches paths case-sensitively, keeps trailing slashes significant and does not strip `;` parameters; between two routes on strict upstreams the route-stability check then compares only the strict normal form, in which escaped `! $ & ' ( ) * + , = : @` are decoded as every upstream does, and nothing else changes; format suffixes (`/admin.json` read as `/admin`) are not compared between them either (routing.md §3.1). |
 | `max_request_header_bytes` | size | `"16KiB"` | Largest request head the upstream accepts (Node's default is 16 KiB). `config validate` refuses a route whose worst-case forwarded head (`limits.max_header_bytes` + the application's `max_assertion_bytes` + Abalone's own headers, 1 KiB) exceeds it. Range 8KiB–1MiB. The defaults do not fit together (32 KiB + 1 KiB already exceeds 16 KiB), so every configuration sets this to what the upstream really accepts, or lowers `limits.max_header_bytes` **(decision: refused rather than guessed)**. |
 | `tls_client_cert_file`, `tls_client_key_file` | path | none | Client certificate for mutual TLS; the key file is a secret, read with the checks of §1 (rule 13). |
 | `http2` | bool | `false` | Use HTTP/2 to the upstream (h2 over TLS via ALPN, or h2c prior knowledge over plain HTTP). |
-| `connect_timeout` | duration | `"5s"` | |
+| `connect_timeout` | duration | `"5s"` | Time to open a connection. |
 | `response_header_timeout` | duration | `"60s"` | Time to the first response byte. |
-| `pool_idle_timeout` | duration | `"90s"` | |
-| `max_idle_connections` | integer | `32` | |
+| `pool_idle_timeout` | duration | `"90s"` | An idle pooled connection is closed after this long. |
+| `max_idle_connections` | integer | `32` | Idle connections kept for reuse. |
 | `allow_underscore_headers` | bool | `false` | Forward request headers whose name contains `_`, which Abalone otherwise drops before routing (routing.md §6.1). Names that, with `_` read as `-`, are on a deny-list, nominated by `Connection`, hop-by-hop or replaced by Abalone are still removed. Set it only for an upstream that does not map header names to variables (CGI, WSGI, Rack, PHP-FPM): on those, `X_Forwarded_User` and `X-Forwarded-User` are the same field. |
 
 ### 2.11 `[[routes]]`
@@ -264,8 +266,8 @@ HTTP/2 control frames (all types except `DATA`, `HEADERS` and `CONTINUATION`, wh
 
 | Key | Default | Meaning |
 |---|---|---|
-| `log_format` | `"json"` | `"json"` or `"pretty"` (development only). |
-| `log_level` | `"info"` | Operational log level of Abalone's own crates; audit events are always emitted. Dependencies (hyper, h2, rustls, redis, opentelemetry) are capped at `info` whatever this or `ABALONE_LOG` says **(decision)**: their debug and trace output contains header values and commands. |
+| `log_format` | `"json"` | `"json"` or `"pretty"`. Accepted, but **has no effect yet**: output is always JSON. |
+| `log_level` | `"info"` | `"trace"`, `"debug"`, `"info"`, `"warn"` or `"error"`: operational log level of Abalone's own crates; audit events are always emitted. Dependencies (hyper, h2, rustls, redis, opentelemetry) are capped at `info` whatever this or `ABALONE_LOG` says **(decision)**: their debug and trace output contains header values and commands. |
 | `log_email` | `false` | Include `email` in audit events (audit-events.md). |
 | `deployment` | `""` | Free label added to every event and span, e.g. `"prod"`. |
 
@@ -279,7 +281,19 @@ OTLP export is configured only through the standard `OTEL_*` environment variabl
 | `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between two metric exports; default `60000`. Metrics are also exported once at shutdown. |
 | `OTEL_SDK_DISABLED` | `true` turns export off whatever the endpoint. |
 
-Each export request times out after 10 s. Records wait in a queue of 8,192 for export; when it is full they are dropped and counted in `abalone_otlp_dropped_total`, so a slow or unreachable collector never delays a request. At shutdown, exporting what is queued and a last metric collection takes at most 5 s, then the rest is lost (stdout keeps the complete audit record). Metrics are cumulative, with the names, descriptions, units and labels of `GET /metrics` (audit-events.md §6.1). Each metric keeps every label combination the configuration allows (its routes and applications times the fixed sets of outcome codes, status classes, reasons and record types), at least 2,000 and at most 1,000,000 per metric; past that bound, which takes about 5,000 routes, the OpenTelemetry SDK merges the excess into one series labelled `otel.metric.overflow=true`.
+Each export request times out after 10 s. Records wait in a queue of 8,192 for export; when it is full they are dropped, so a slow or unreachable collector never delays a request. A batch whose export fails (collector unreachable, wrong token) is dropped too, without a retry. Both are counted in `abalone_otlp_dropped_total`. At shutdown, exporting what is queued and a last metric collection takes at most 5 s, then the rest is lost (stdout keeps the complete audit record). Metrics are cumulative, with the names, descriptions, units and labels of `GET /metrics` (audit-events.md §6.1). Each metric keeps every label combination the configuration allows (its routes and applications times the fixed sets of outcome codes, status classes, reasons and record types), at least 2,000 and at most 1,000,000 per metric; past that bound, which takes about 5,000 routes, the OpenTelemetry SDK merges the excess into one series labelled `otel.metric.overflow=true`.
+
+#### `[telemetry.error_reporting]`
+
+Sends Abalone's internal errors (audit-events.md §8) to Sentry or GlitchTip. Off unless the table is present.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dsn_file` | | Secret. File holding the project's DSN, `https://<key>@<host>[:port][/<prefix>]/<project id>`. Surrounding whitespace is ignored. |
+
+The DSN must be `https://`, or `http://` to a loopback host; plain `http://` elsewhere only with `[development] allow_insecure = true`. The older form with a secret key (`<key>:<secret>@`) is refused. The server's certificate is checked against the Mozilla root set built into the binary, as for OTLP, so one from an internal CA is refused. `telemetry.deployment` becomes the event's environment.
+
+One request is sent per report, with a 10 s timeout and no retry. Up to 64 reports wait in a queue. A report that does not fit, or that the server does not accept, is dropped and counted in `abalone_error_reports_dropped_total`. Shutdown sends what is queued within the same 5 s as the OTLP export.
 
 ### 2.14 `[pages]`
 
@@ -304,7 +318,7 @@ The browser requests `stylesheet_url` directly with no page referrer, subject to
 
 ### 2.16 `[[outer_issuers]]` (nested mode; transport pending owner decision)
 
-For an inner Abalone fronted by an outer one (ADR 0010, now *proposed*). The keys below are settled; how the outer → inner link is authenticated (ADR 0010 requires mutual TLS, ADR 0002 excludes inbound TLS) is an open owner decision, so nested mode is not part of wave B.
+For an inner Abalone fronted by an outer one (ADR 0010, now *proposed*). **Not available yet: a file that uses these keys or `mode = "nested"` is refused.** The keys below are settled; how the outer → inner link is authenticated (ADR 0010 requires mutual TLS, ADR 0002 excludes inbound TLS) is an open owner decision, so nested mode is not part of wave B.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -383,6 +397,7 @@ Then, on a route, `request_limits = ["api-per-client", "reports-per-user"]`. Sta
 | `keys.private_key_file` | Signing keys |
 | `upstreams.tls_client_key_file` | mTLS client key |
 | `listeners.internal_tls_key_file` | Internal TLS server key |
+| `telemetry.error_reporting.dsn_file` | Sentry or GlitchTip DSN |
 
 ## 4. Validation rules (`abalone config validate`)
 
@@ -400,7 +415,7 @@ The configuration is refused if any of these holds:
 10. An application whose algorithm has no `active` key.
 11. Claim mapping errors: reserved or duplicate name, missing length limits, `const` value of the wrong type, `roles` source without `roles` map or without provider `groups_claim`.
 12. Worst-case assertion header line above `max_assertion_bytes` (identity-jwt.md §9), with the computed size in the message.
-13. Secret files (every key of §3, `upstreams.tls_client_key_file` included) with a relative path, missing, unreadable, not a regular file, world-readable, group- or world-writable, empty, over 1 MiB, or with the wrong length (§1). Trusted files (CA, certificate and stylesheet files, §1) with a relative path, missing, unreadable, not a regular file, group- or world-writable, empty or over 1 MiB. Rule 13 also rejects identical decoded key bytes across session encryption (current or previous), session ID derivation and log hashing, including when the files use different encodings. The two encryption slots may overlap during rotation.
+13. Secret files (every key of §3, `upstreams.tls_client_key_file` included) with a relative path, missing, unreadable, not a regular file, world-readable, group- or world-writable, empty, over 1 MiB, or with the wrong length (§1), and an error reporting DSN that breaks §2.13. Trusted files (CA, certificate and stylesheet files, §1) with a relative path, missing, unreadable, not a regular file, group- or world-writable, empty or over 1 MiB. Rule 13 also rejects identical decoded key bytes across session encryption (current or previous), session ID derivation and log hashing, including when the files use different encodings. The two encryption slots may overlap during rotation.
 14. `replicas_hint = 0`, a `memory` store with `replicas_hint > 1`; Redis URL outside `rediss://host[:port][/[decimal_database]]` or its development `redis://` equivalent (credentials, query and fragment forbidden); plaintext `redis://` without `[development] allow_insecure`.
 15. Invalid provider issuer URL, non-HTTPS scheme, credentials, query or fragment; `openid` missing from scopes; forbidden `extra_authorize_params`; `id_token_algorithms` spanning more than one key type (§2.7). With `--online`, also a provider whose discovery document cannot be fetched or would be refused by the gateway (endpoints.md §3.3) **(decision)**: the discovery URL refused (the issuer's host not in `endpoint_hosts`); no response (name resolution, an address that is not public without `allow_private_addresses`, connection, TLS, the 10 s timeout, a body over 256 KiB); a status other than 200 (redirects are not followed); not a discovery document; an `issuer` that is not exactly the configured one; `code_challenge_methods_supported` without `S256`; an endpoint that is not an HTTPS URL, carries credentials or a fragment, is on a host outside `endpoint_hosts` or on a port that is neither the issuer's nor in `endpoint_ports` (every such endpoint is reported, not only the first).
 16. `allow_email_domains` on a provider whose discovery does not list `email_verified` among `claims_supported` (checked only with `--online`).

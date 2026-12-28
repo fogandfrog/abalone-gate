@@ -36,9 +36,13 @@ pub const REQUEST_LIMITED: &str = "abalone_request_limited_total";
 /// `abalone_otlp_dropped_total`: observed by the OTLP exporter itself (`otlp.rs`), which
 /// is the one that counts the drops.
 pub const OTLP_DROPPED: &str = "abalone_otlp_dropped_total";
+/// `abalone_internal_errors_total{code}`.
+pub const INTERNAL_ERRORS: &str = "abalone_internal_errors_total";
+/// `abalone_error_reports_dropped_total`.
+pub const ERROR_REPORTS_DROPPED: &str = "abalone_error_reports_dropped_total";
 
 /// Every OTLP metric name, one per Prometheus metric.
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 14] = [
     REQUESTS,
     REQUEST_DURATION,
     ROUTE_UNSTABLE,
@@ -51,6 +55,8 @@ pub const NAMES: [&str; 12] = [
     LOGIN_RATE_LIMITED,
     REQUEST_LIMITED,
     OTLP_DROPPED,
+    INTERNAL_ERRORS,
+    ERROR_REPORTS_DROPPED,
 ];
 
 /// Upper bounds of the fixed label sets (audit-events.md §4: label values come only from
@@ -122,8 +128,9 @@ impl SeriesBounds {
     }
 }
 
-/// The synchronous OTLP instruments. `abalone_store_integrity_failures_total` is an
-/// observable counter reading [`Sources`] at each collection, like a Prometheus scrape.
+/// The synchronous OTLP instruments. `abalone_store_integrity_failures_total` and
+/// `abalone_error_reports_dropped_total` are observable counters reading [`Sources`] at each
+/// collection, like a Prometheus scrape.
 #[derive(Debug)]
 pub(super) struct Instruments {
     requests: Counter<u64>,
@@ -136,6 +143,7 @@ pub(super) struct Instruments {
     lookup_requests: Counter<u64>,
     login_rate_limited: Counter<u64>,
     request_limited: Counter<u64>,
+    internal_errors: Counter<u64>,
 }
 
 impl Instruments {
@@ -146,6 +154,12 @@ impl Instruments {
                 .with_description(description)
                 .build()
         };
+        let reports = Arc::clone(&sources);
+        meter
+            .u64_observable_counter(ERROR_REPORTS_DROPPED)
+            .with_description(help::ERROR_REPORTS_DROPPED)
+            .with_callback(move |o| o.observe(reports.reports_dropped(), &[]))
+            .build();
         meter
             .u64_observable_counter(STORE_INTEGRITY_FAILURES)
             .with_description(help::STORE_INTEGRITY_FAILURES)
@@ -176,6 +190,7 @@ impl Instruments {
             lookup_requests: counter(LOOKUP_REQUESTS, help::LOOKUP_REQUESTS),
             login_rate_limited: counter(LOGIN_RATE_LIMITED, help::LOGIN_RATE_LIMITED),
             request_limited: counter(REQUEST_LIMITED, help::REQUEST_LIMITED),
+            internal_errors: counter(INTERNAL_ERRORS, help::INTERNAL_ERRORS),
         }
     }
 
@@ -239,6 +254,10 @@ impl Instruments {
                 KeyValue::new("status", status.to_owned()),
             ],
         );
+    }
+
+    pub(super) fn internal_error(&self, code: &'static str) {
+        self.internal_errors.add(1, &[KeyValue::new("code", code)]);
     }
 
     pub(super) fn login_rate_limited(&self) {

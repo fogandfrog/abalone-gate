@@ -16,7 +16,7 @@ use abalone_core::policy::{
 };
 use abalone_core::route::RouteIndex;
 use abalone_core::validate::ValidatedConfig;
-use abalone_proxy::observe::{LongLivedSummary, Observer, RequestSummary};
+use abalone_proxy::observe::{LongLivedSummary, Observer, RequestId, RequestSummary};
 use abalone_proxy::{
     Admission, AssertionHeader, Endpoints, Gate, Proxy, ProxyError, RecheckToken, RequestHold,
     SessionLimitKey, plain_response,
@@ -343,6 +343,19 @@ impl Gate for TestGate {
         if head.uri.path() == "/denied" {
             return Admission::Respond(json(StatusCode::FORBIDDEN, r#"{"error":"access_denied"}"#));
         }
+        if head.uri.path() == "/current-request" {
+            let id = abalone_proxy::current_request().map(|r| r.hex());
+            return Admission::Respond(json(StatusCode::OK, &id.unwrap_or_default()));
+        }
+        if head.uri.path() == "/misplaced-assertion" {
+            return Admission::Forward {
+                assertion: Some(AssertionHeader(HeaderValue::from_static("x"))),
+                recheck: None,
+                session_key: None,
+                extra_response_headers: HeaderMap::new(),
+                hold: None,
+            };
+        }
         if head.uri.path() == "/limited" {
             return Admission::Limited(json(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -485,11 +498,23 @@ impl Endpoints for TestEndpoints {
 pub struct RecObserver {
     pub requests: Mutex<Vec<RequestSummary>>,
     pub long_lived: Mutex<Vec<LongLivedSummary>>,
+    /// Internal errors: request, code, source file.
+    pub internal: Mutex<Vec<(Option<RequestId>, &'static str, &'static str)>>,
     /// Refused addresses of plaintext upstreams.
     pub refused: Mutex<Vec<(abalone_core::units::Id, std::net::IpAddr)>>,
 }
 
 impl Observer for RecObserver {
+    fn internal_error(
+        &self,
+        request_id: Option<&RequestId>,
+        code: &'static str,
+        at: &'static std::panic::Location<'static>,
+    ) {
+        let e = (request_id.copied(), code, at.file());
+        self.internal.lock().unwrap().push(e);
+    }
+
     fn request_finished(&self, summary: &RequestSummary) {
         self.requests.lock().unwrap().push(summary.clone());
     }

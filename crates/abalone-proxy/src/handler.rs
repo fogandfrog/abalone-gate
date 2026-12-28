@@ -1,6 +1,8 @@
 //! The per-request pipeline on the public listener (routing.md, "Processing order").
 
+use std::cell::Cell;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +41,18 @@ const XFF: HeaderName = HeaderName::from_static("x-forwarded-for");
 const XFP: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const XFH: HeaderName = HeaderName::from_static("x-forwarded-host");
 
+tokio::task_local! {
+    /// The request whose pipeline is running, for [`current_request`].
+    static REQUEST: Cell<Option<RequestId>>;
+}
+
+/// The public listener's request that the current task is deciding or forwarding, up to its
+/// response head. For the panic hook.
+#[must_use]
+pub fn current_request() -> Option<RequestId> {
+    REQUEST.try_with(Cell::get).ok().flatten()
+}
+
 /// How long Abalone waits for the body of a request to its own endpoints.
 const ENDPOINT_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -70,7 +84,8 @@ pub(crate) async fn handle<G: Gate, E: Endpoints>(
             })
         });
     let mut tracker = Tracker::new(Arc::clone(&inner.observer), &conn, method.clone(), started);
-    match pipeline(&inner, req, peer, started, &mut tracker.ctx).await {
+    let pipeline = pipeline(&inner, req, peer, started, &mut tracker.ctx);
+    match REQUEST.scope(Cell::new(None), pipeline).await {
         Ok(mut resp) => {
             let status = resp.status();
             // An HTTP/1.1 connection that must not carry another request: after a 505, and
@@ -134,6 +149,20 @@ impl<G: Gate, E: Endpoints> Inner<G, E> {
         ctx.outcome = outcome;
         bytes_response(self.gate.render(error, meta))
     }
+
+    /// Fails closed with 500 where a request never should: a bug, reported with the
+    /// caller's source position.
+    #[track_caller]
+    fn internal(
+        &self,
+        ctx: &mut Ctx,
+        code: &'static str,
+        meta: Option<&RequestMeta>,
+    ) -> Response<ProxyBody> {
+        self.observer
+            .internal_error(ctx.request_id.as_ref(), code, Location::caller());
+        self.render(ctx, Outcome::Internal, ProxyError::Internal, meta)
+    }
 }
 
 async fn pipeline<G: Gate, E: Endpoints>(
@@ -146,9 +175,10 @@ async fn pipeline<G: Gate, E: Endpoints>(
     // The request ID exists from the start, so the gate's and the endpoints' audit events
     // carry it (audit-events.md §2): it travels in the request extensions.
     let Some(request_id) = RequestId::generate() else {
-        return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, None));
+        return Ok(inner.internal(ctx, "proxy.request_id", None));
     };
     ctx.request_id = Some(request_id);
+    let _ = REQUEST.try_with(|r| r.set(Some(request_id)));
     req.extensions_mut().insert(request_id);
 
     // 1. Framing and limits that hyper leaves to us.
@@ -257,12 +287,12 @@ async fn pipeline<G: Gate, E: Endpoints>(
         RouteSelection::Route(r) => r,
     };
     let Some(rt) = inner.routes.get(route.0).and_then(Option::as_ref) else {
-        return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+        return Ok(inner.internal(ctx, "proxy.route_missing", Some(&meta)));
     };
     ctx.route = Some(rt.id.clone());
     ctx.canonical_path = Some(meta.target.path.clone());
     let Some(up) = inner.upstreams.get(rt.upstream) else {
-        return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+        return Ok(inner.internal(ctx, "proxy.upstream_missing", Some(&meta)));
     };
     ctx.upstream = Some(up.id.clone());
     if hygiene::connection_is_malicious(req.headers(), &rt.strip) {
@@ -308,7 +338,7 @@ async fn pipeline<G: Gate, E: Endpoints>(
     if assertion.is_some() && (rt.mode != Mode::Browser || up.allow_plaintext) {
         // Only `browser` routes carry an assertion (§6.2 step 11), and validation keeps
         // them off plaintext upstreams (rule 8): a bug, fail closed.
-        return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+        return Ok(inner.internal(ctx, "proxy.assertion_misplaced", Some(&meta)));
     }
 
     // Limits known before forwarding.
@@ -324,6 +354,10 @@ async fn pipeline<G: Gate, E: Endpoints>(
     let slot = if websocket {
         match rt.upgrades.acquire(session_key) {
             Ok(s) => Some(s),
+            // The counter's lock is poisoned: an earlier panic.
+            Err(ProxyError::Internal) => {
+                return Ok(inner.internal(ctx, "proxy.upgrade_counter", Some(&meta)));
+            }
             Err(e) => return Ok(inner.render(ctx, Outcome::UpgradeLimit, e, Some(&meta))),
         }
     } else {
@@ -390,7 +424,7 @@ async fn pipeline<G: Gate, E: Endpoints>(
         match meta.host.parse::<Authority>() {
             Ok(a) => a,
             Err(_) => {
-                return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+                return Ok(inner.internal(ctx, "proxy.authority", Some(&meta)));
             }
         }
     } else {
@@ -418,7 +452,7 @@ async fn pipeline<G: Gate, E: Endpoints>(
         .path_and_query(meta.target.forwarded())
         .build()
     else {
-        return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+        return Ok(inner.internal(ctx, "proxy.upstream_uri", Some(&meta)));
     };
     parts.uri = uri;
     parts.version = if up.http2 && !websocket {
@@ -545,7 +579,7 @@ async fn pipeline<G: Gate, E: Endpoints>(
                 .try_append(header::VIA, HeaderValue::from_static(value))
                 .is_err()
         {
-            return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+            return Ok(inner.internal(ctx, "proxy.via_header", Some(&meta)));
         }
     }
     hygiene::filter_clear_site_data(&mut rparts.headers, rt.allow_clear_site_data);
@@ -568,7 +602,7 @@ async fn pipeline<G: Gate, E: Endpoints>(
             .try_insert(name.clone(), value.clone())
             .is_err()
         {
-            return Ok(inner.render(ctx, Outcome::Internal, ProxyError::Internal, Some(&meta)));
+            return Ok(inner.internal(ctx, "proxy.response_header", Some(&meta)));
         }
     }
     let cache_rewrite = !rt.cache_upstream

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "abalone"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-example-upstream",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-core"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "base64",
  "http",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-example-upstream"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-jwt",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-jwt"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-verify",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-oidc"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-jwt",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-proxy"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "aws-lc-rs",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-session"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-jwt",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-telemetry"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "aws-lc-rs",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-verifier"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "abalone-core",
  "abalone-jwt",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "abalone-verify"
-version = "0.1.0-beta.15"
+version = "0.1.0-beta.16"
 dependencies = [
  "aws-lc-rs",
  "base64",

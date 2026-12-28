@@ -1744,3 +1744,67 @@ fn explain_lists_the_limits_of_a_route() {
         assert!(out.contains(line), "{line}{out}");
     }
 }
+
+/// Every key of every table has its row in configuration.md, in the table's own section.
+/// The keys come from serde's own list, in its error about an unknown one.
+#[test]
+fn every_configuration_key_is_documented() {
+    use crate::config as c;
+    fn keys<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        let e = toml::from_str::<T>("not_a_key = 1").err().unwrap();
+        let (_, expected) = e.message().split_once("expected ").unwrap();
+        let keys: Vec<_> = expected.split('`').skip(1).step_by(2).collect();
+        assert!(!keys.is_empty(), "{e}");
+        keys.into_iter().map(str::to_owned).collect()
+    }
+    let doc = include_str!("../../../docs/contracts/configuration.md");
+    for (heading, keys) in [
+        ("### 2.2 `[listeners]`", keys::<c::Listeners>()),
+        ("### 2.3 `[trusted_proxies]`", keys::<c::TrustedProxies>()),
+        ("### 2.4 `[auth]`", keys::<c::Auth>()),
+        ("### 2.5 `[session_store]`", keys::<c::SessionStore>()),
+        ("### 2.6 `[secrets]`", keys::<c::Secrets>()),
+        ("### 2.7 `[[providers]]`", keys::<c::Provider>()),
+        ("### 2.8 `[[keys]]`", keys::<c::SigningKey>()),
+        ("### 2.9 `[[applications]]`", keys::<c::Application>()),
+        (
+            "#### 2.9.1 `[[applications.claims]]`",
+            keys::<c::ClaimMapping>(),
+        ),
+        ("#### 2.9.2 `[applications.lookup]`", keys::<c::Lookup>()),
+        ("### 2.10 `[[upstreams]]`", keys::<c::Upstream>()),
+        ("### 2.11 `[[routes]]`", keys::<c::Route>()),
+        ("#### 2.11.1 `[routes.policy]`", keys::<c::Policy>()),
+        ("### 2.12 `[limits]`", keys::<c::Limits>()),
+        ("### 2.13 `[telemetry]`", keys::<c::Telemetry>()),
+        (
+            "#### `[telemetry.error_reporting]`",
+            keys::<c::ErrorReporting>(),
+        ),
+        ("### 2.14 `[pages]`", keys::<c::Pages>()),
+        ("### 2.15 `[development]`", keys::<c::Development>()),
+        ("### 2.17 `[proxy]`", keys::<c::Proxy>()),
+        ("### 2.18 `[[request_limits]]`", keys::<c::RequestLimit>()),
+    ] {
+        let (_, section) = doc.split_once(&format!("\n{heading}")).unwrap();
+        let section = section.split("\n##").next().unwrap();
+        for key in keys {
+            let documented = section
+                .lines()
+                .filter_map(|l| l.strip_prefix("| ")?.split(" | ").next())
+                .any(|cell| cell.contains(&format!("`{key}`")));
+            // A sub-table has a heading instead of a row.
+            let table = heading.trim_start_matches(['#', ' ', '.', '`', '[']);
+            let table = table.split(']').next().unwrap();
+            let table = table.rsplit('[').next().unwrap();
+            let sub = doc.contains(&format!("`[{table}.{key}]`"));
+            assert!(documented || sub, "{heading}: `{key}` is not documented");
+        }
+    }
+    for table in keys::<c::Config>().iter().filter(|k| *k != "version") {
+        assert!(
+            doc.contains(&format!("`[{table}]`\n")) || doc.contains(&format!("`[[{table}]]`\n")),
+            "[{table}] is not documented"
+        );
+    }
+}
